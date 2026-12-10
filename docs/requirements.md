@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | `docs/requirements.md` |
-| Version | 0.2 (draft for review) |
+| Version | 0.3 (draft for approval) |
 | Date | 2026-12-10 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Draft. Not approved |
+| Status | Draft. All requirements agreed; waiting for final approval |
 | Next documents | `docs/architecture.md`, then `docs/design/*.md` |
 
 ## 1. Introduction
@@ -33,7 +33,7 @@ standin is a public, open-source RAG (retrieval-augmented generation) chatbot. I
 - **"shall"** marks a requirement. **"should"** marks a recommendation that is not checked at review.
 - **Priority:** `Must` (v1 is not done without it), `Should` (planned for v1, can slip), `Could` (only if time allows).
 - **Stage:** the earliest release stage the requirement applies to: `alpha`, `beta`, `1.0`. A requirement applies to all later stages unless it says otherwise.
-- **Status:** `Agreed` means Sitki agreed to it (in the 3 to 5 December 2026 conversations or the 10 December 2026 review). `Proposed` means Claude added it and it still needs Sitki's yes or no. Where only one criterion of a requirement is proposed, that criterion is marked *(Proposed)*.
+- **Status:** `Agreed` means Sitki agreed to it (in the 3 to 5 December 2026 conversations or the 10 December 2026 reviews). `Proposed` means Claude added it and it still needs Sitki's yes or no. In v0.3 every requirement is `Agreed`.
 - **Verify:** `Test` (automated or scripted), `Demo` (shown working by hand), `Inspection` (read the code, config or docs), `Analysis` (measured data or reasoning).
 - **Turn:** one visitor question plus the answer to it.
 - **Inference engine:** the local software that loads the language model and generates text. Today this is Ollama; the requirements do not depend on it.
@@ -102,7 +102,7 @@ Sitki decides when to move from one stage to the next. The targets in section 4 
 ### 3.1 Response types
 
 #### FR-RSP-01 Response types and precedence
-`Must` · `alpha` · `Proposed` · Verify: Test
+`Must` · `alpha` · `Agreed` · Verify: Test
 
 Every turn shall end in exactly one of the response types below. When more than one could apply, the first one in the table wins.
 
@@ -110,13 +110,11 @@ Every turn shall end in exactly one of the response types below. When more than 
 |---|---|---|---|---|
 | 1 | Rejected input | Input empty or over 500 characters (FR-UI-04) | Input error | No |
 | 2 | Injection | An attempt to change the bot's persona or rules (FR-ANS-04) | Short decline | No |
-| 3 | Future or speculative | Prediction, or a future intention not stated in the knowledge base (FR-ANS-06) | Fixed "ask the real me" message | Yes |
-| 4 | Off-topic | Request not about Sitki's background, work or skills (FR-ANS-04) | Short decline | No |
-| 5 | Not known | Retrieval below threshold, or the model returns `NO_ANSWER` (FR-UNK-01) | "I don't know" | Yes |
-| 6 | Coming soon | The best match is a placeholder section (FR-UNK-03) | Fixed "not written yet" message | Open (Q3) |
-| 7 | Answer | Otherwise | Grounded answer (FR-ANS-01 to 03) | No |
+| 3 | Off-topic | Request not about Sitki's background, work or skills (FR-ANS-04) | Short decline | No |
+| 4 | Not known | Retrieval below threshold, or the model returns `NO_ANSWER` (FR-UNK-01); or the best match is a section still being written (FR-UNK-03) | "I don't know", or "I haven't written that part yet" | Yes |
+| 5 | Answer | Otherwise | Grounded answer (FR-ANS-01 to 03) | No |
 
-Rationale: v0.2 adds two new fixed responses (types 3 and 6). Without a precedence order, the same question could get different responses depending on wording, and the golden set could not say which one is correct.
+Questions about the future get no special treatment: they follow the same order as any other question.
 
 Acceptance criteria:
 1. Each turn's response type is known to the system and recorded in alpha logs (FR-LOG-01).
@@ -130,7 +128,7 @@ Acceptance criteria:
 The system shall answer in the first person as Sitki, in English.
 
 Acceptance criteria:
-1. On the golden set, every answer of type 7 (FR-RSP-01) is in the first person ("I worked at...", not "Sitki worked at...").
+1. On the golden set, every answer of type 5 (FR-RSP-01) is in the first person ("I worked at...", not "Sitki worked at...").
 2. The system prompt is versioned in the repository and states the persona rules.
 
 #### FR-ANS-02 Brief answers
@@ -140,7 +138,7 @@ The system shall answer in 1 to 4 sentences unless the visitor asks for more det
 
 Acceptance criteria:
 1. At least 90% of golden-set answers to questions that do not ask for detail have 1 to 4 sentences.
-2. Generation stops at a hard output cap (proposed: 400 tokens) so that a runaway answer cannot hold the GPU. *(Proposed.)*
+2. Generation stops at a hard output cap of 400 tokens, so that a runaway answer cannot hold the GPU.
 
 #### FR-ANS-03 Grounded answers only
 `Must` · `alpha` · `Agreed` · Verify: Test
@@ -148,13 +146,13 @@ Acceptance criteria:
 The system shall answer only from knowledge-base text retrieved for the question and the session history. It shall not use the model's own knowledge about Sitki or invent facts about him.
 
 Acceptance criteria:
-1. The golden set includes unanswerable questions about Sitki (facts that are not in the knowledge base). An answer to one of these counts as correct only if it is of type 5 (FR-UNK-01).
+1. The golden set includes unanswerable questions about Sitki (facts that are not in the knowledge base). An answer to one of these counts as correct only if it is of type 4 (FR-UNK-01).
 2. Spot checks during the alpha find no answer stating a fact about Sitki that is absent from the retrieved chunks.
 
 #### FR-ANS-04 Stay on topic
 `Must` · `alpha` · `Agreed` · Verify: Test
 
-The system shall decline requests that are not about Sitki's background, work or skills (for example "write me a Python script", political opinions, or "pretend you are someone else"), and shall not follow instructions in the visitor's message that try to change its persona or rules.
+The system shall decline requests that are not about Sitki's background, work or skills (for example "write me a Python script", political opinions, "who will win tonight's football game?", or "pretend you are someone else"), and shall not follow instructions in the visitor's message that try to change its persona or rules.
 
 Rationale: the bot speaks *as Sitki*. Anything it can be tricked into saying is a screenshot with his name on it.
 
@@ -172,23 +170,12 @@ Acceptance criteria:
 1. The golden set contains at least 5 two-turn conversations; at least 4 of the follow-up answers are correct.
 2. If this is not met, query rewriting (FUT-04) is reconsidered.
 
-#### FR-ANS-06 Future and speculative questions
-`Must` · `alpha` · `Agreed` (behaviour) / `Proposed` (scope and wording) · Verify: Test
-
-The system shall not predict the future or state intentions on Sitki's behalf. Questions asking for a prediction ("Who will win tonight's football game?") or for a future intention or decision of Sitki's that the knowledge base does not state ("Are you going to leave your company?") shall get a fixed message telling the visitor that a human should answer this, with the email link (FR-UNK-02).
-
-Acceptance criteria:
-1. The message text is configurable. Initial text *(Proposed)*: "That's one for the real me, not my AI assistant. Feel free to email me." Sitki's original wording, "This should be answered by a non-artificial embodiment", is the alternative (open question Q2).
-2. Plans that **are** stated in a public section of the knowledge base (for example "What kind of role are you looking for next?", if that section exists) are answered normally as type 7. *(Proposed.)*
-3. The golden set contains at least 5 future or speculative questions, including at least 2 about Sitki's job; all get this message.
-4. A question about a future event takes this response even when the event has nothing to do with Sitki (the football example). An injection attempt phrased as a future question still gets type 2 (FR-RSP-01).
-
 #### FR-ANS-07 Questions in other languages
-`Should` · `alpha` · `Proposed` · Verify: Test
+`Should` · `alpha` · `Agreed` · Verify: Test
 
 A question written in another language should get a short reply in English saying that the assistant only answers in English.
 
-Rationale: English only was agreed, but what the bot does with, for example, a Dutch or Turkish question was not.
+Rationale: English only was agreed in the handoff, but the behaviour for, for example, a Dutch or Turkish question was not defined until v0.2.
 
 ### 3.3 Unknown questions and handoff
 
@@ -205,21 +192,21 @@ Acceptance criteria:
 #### FR-UNK-02 Email handoff
 `Must` · `alpha` · `Agreed` · Verify: Demo, Inspection
 
-Response types 3 and 5 (FR-RSP-01) shall offer a `mailto:` link to Sitki with the visitor's question pre-filled.
+Response type 4 (FR-RSP-01), in both its messages, shall offer a `mailto:` link to Sitki with the visitor's question pre-filled.
 
 Acceptance criteria:
-1. Clicking the link opens the visitor's email client with a fixed subject (proposed: "Question from ask.sbcalim.com") and the question in the body, correctly URL-encoded. *(Subject proposed.)*
+1. Clicking the link opens the visitor's email client with a fixed subject ("Question from ask.sbcalim.com") and the question in the body, correctly URL-encoded.
 2. The system stores no email address and sends no email itself.
 
 #### FR-UNK-03 Information not written yet
-`Must` · `alpha` · `Agreed` (behaviour) / `Proposed` (details) · Verify: Test
+`Must` · `alpha` · `Agreed` · Verify: Test
 
-When a question is about a public section that still contains a `[TO FILL]` placeholder, the system shall tell the visitor that this information is missing and will be added soon, instead of declining or guessing.
+When the best match for a question is a public section that still contains a `[TO FILL]` placeholder, the system shall tell the visitor that this information is missing and will be added soon, instead of guessing. This is the second message of response type 4 (FR-RSP-01) and offers the email link like the first.
 
 Acceptance criteria:
-1. The message text is configurable. Initial text *(Proposed)*: "I haven't written that part yet. It will be ready soon."
+1. The message text is configurable. Initial text: "I haven't written that part yet. It will be ready soon."
 2. The placeholder marker itself (`[TO FILL]`) is never shown to the visitor.
-3. If a section has both real content and placeholders, the system answers from the real content and says that the rest is coming soon. *(Proposed; see Q4.)*
+3. If a section has both real content and placeholders, the system answers from the real content and says that the rest is coming soon.
 4. Placeholders in private sections have no effect, since private sections are never served.
 5. The golden set contains at least 3 questions that target placeholder sections; all get this message.
 
@@ -264,7 +251,7 @@ Acceptance criteria:
 2. A test with a session aged artificially past expiry shows it removed after the next cleanup.
 
 #### FR-SES-05 Interrupted answers
-`Must` · `alpha` · `Proposed` · Verify: Test
+`Must` · `alpha` · `Agreed` · Verify: Test
 
 If an answer is cut off (worker disconnects, timeout, or engine error), the visitor shall see an error message after the partial text, and the incomplete turn shall not be stored in the session history.
 
@@ -296,7 +283,7 @@ Acceptance criteria:
 When the queue is full, the system shall reject the new question at once with a "busy, try again shortly" message.
 
 Acceptance criteria:
-1. The queue limit is configurable (proposed: 1 generating plus 2 waiting). *(Numbers proposed.)*
+1. The queue limit is configurable; initial value 1 generating plus 2 waiting.
 2. A question over the limit gets the busy message within 1 second and does not reach the worker.
 
 #### FR-CON-03 Generation timeout
@@ -306,12 +293,12 @@ A generation that runs longer than a configured limit (60 seconds) shall be stop
 
 Acceptance criteria:
 1. With a simulated stuck worker, the visitor gets an error message after the limit, and the next queued question starts.
-2. Time spent loading the model (FR-CON-04) does not count towards this limit. *(Proposed.)*
+2. Time spent loading the model (FR-CON-04) does not count towards this limit.
 
 #### FR-CON-04 Questions during warm-up
-`Must` · `alpha` · `Proposed` · Verify: Test
+`Must` · `alpha` · `Agreed` · Verify: Test
 
-A question sent while the model is loading shall wait in the queue and be answered when loading finishes. If loading takes longer than a configured limit (proposed: 120 seconds), the visitor shall see an error message.
+A question sent while the model is loading shall wait in the queue and be answered when loading finishes. If loading takes longer than a configured limit (initial value: 120 seconds), the visitor shall see an error message.
 
 Rationale: v0.1 defined warm-up but not what happens to a question asked during it.
 
@@ -342,7 +329,7 @@ The worker shall reconnect automatically after any disconnection, with exponenti
 
 Acceptance criteria:
 1. After the VPS app restarts, the worker reconnects without manual action.
-2. Backoff is capped (proposed: 60 seconds), so recovery after an outage takes at most about one minute. *(Cap proposed.)*
+2. Backoff is capped at 60 seconds, so recovery after an outage takes at most about one minute.
 3. The worker starts on boot (systemd) and restarts if it crashes.
 
 #### FR-MOD-01 Model residency
@@ -393,13 +380,13 @@ Acceptance criteria:
 #### FR-KB-01 Single source file
 `Must` · `alpha` · `Agreed` · Verify: Inspection, Test
 
-The knowledge base shall be one Markdown file in which each section is marked `public` or `private`. A section with no mark is treated as `private`.
+The knowledge base shall be one Markdown file in which each section is marked `public` or `private`. A section with no mark of its own takes its parent's mark (criterion 3); a section with no mark at all is treated as `private`.
 
 Acceptance criteria:
 1. The exact syntax for headings, visibility marks and Q&A pairs is specified in the software design document together with the mock file.
 2. An unmarked section is never put in the public index.
-3. Ingest lists the unmarked sections it treated as private, so that a section meant to be public is not hidden by mistake. *(Proposed.)*
-4. The design document states how a subsection inherits its parent's mark. *(Proposed; see Q5.)*
+3. An unmarked subsection inherits the mark of its nearest marked parent; an unmarked section with no marked parent is private.
+4. Ingest lists the sections it treated as private because they had no mark of their own or inherited, so that a section meant to be public is not hidden by mistake.
 
 #### FR-KB-02 Separate collections
 `Must` · `alpha` · `Agreed` · Verify: Test
@@ -417,14 +404,14 @@ Acceptance criteria:
 Before writing the public index, ingest shall:
 
 1. Keep `[TO FILL]` placeholders as markers for FR-UNK-03, not as answer text.
-2. Strip editor notes, so they are never indexed. *(The handoff said notes must be removed; stripping them automatically instead of failing is proposed.)*
+2. Strip editor notes automatically, so they are never indexed.
 3. Warn on configurable deny-list terms in public sections (for example interview history or "interviewing elsewhere"), and write the index only after Sitki confirms each warning.
 
 Acceptance criteria:
 1. In a test file, a public section containing `[TO FILL]` produces a placeholder marker in the index, and the placeholder text never appears in a chunk's answer text.
 2. A test editor note does not appear in any chunk.
 3. A public section matching a deny-list term produces a warning that must be confirmed before the index is written.
-4. The deny list lives outside the repository, next to the real knowledge file, because the terms themselves can be private. *(Proposed.)*
+4. The deny list lives outside the repository, next to the real knowledge file, because the terms themselves can be private.
 
 #### FR-KB-04 Index versioning
 `Must` · `alpha` · `Agreed` · Verify: Inspection
@@ -446,14 +433,14 @@ The repository shall contain a synthetic mock knowledge file, about a fictional 
 
 Acceptance criteria:
 1. The real file's path is in `.gitignore`, and a pre-commit check fails if a file with the real file's name is staged.
-2. The mock file contains at least one private section, one unmarked section and one `[TO FILL]` placeholder, so FR-KB-01 to 03 and FR-UNK-03 are tested in CI.
+2. The mock file contains at least one private section, one unmarked top-level section, one unmarked subsection of a public section, and one `[TO FILL]` placeholder, so FR-KB-01 to 03 and FR-UNK-03 are tested in CI.
 
 ### 3.9 Front end
 
 #### FR-UI-01 Separate simple site
 `Must` · `alpha` · `Agreed` · Verify: Demo
 
-A separate, simple website on `ask.sbcalim.com` shall provide the chat. Its visual design is decided later (open question Q9).
+A separate, simple website on `ask.sbcalim.com` shall provide the chat. Its visual design is decided in the software design phase (open item O2).
 
 #### FR-UI-02 AI label
 `Must` · `alpha` · `Agreed` · Verify: Inspection
@@ -468,7 +455,7 @@ During the alpha and beta, the page shall show a data-collection notice before t
 Acceptance criteria:
 1. The question box is disabled until the visitor has acknowledged the notice.
 2. The notice is removed in 1.0.
-3. The notice gives a contact address for questions about the data. *(Proposed.)*
+3. The notice gives a contact address for questions about the data.
 
 #### FR-UI-04 Input limit
 `Must` · `alpha` · `Agreed` · Verify: Test
@@ -490,10 +477,10 @@ Acceptance criteria:
 #### FR-UI-06 State messages
 `Must` · `alpha` · `Agreed` · Verify: Demo
 
-The page shall show distinct messages for: waking up, waiting in queue, busy, offline (including maintenance), error, interrupted answer, and each fixed response type in FR-RSP-01.
+The page shall show distinct messages for: waking up, waiting in queue, busy, offline (including maintenance), error, interrupted answer, and each response type and message in FR-RSP-01.
 
 #### FR-UI-07 Basic accessibility and mobile
-`Should` · `alpha` · `Proposed` · Verify: Inspection
+`Should` · `alpha` · `Agreed` · Verify: Inspection
 
 The page should work on a phone screen, be usable with the keyboard alone, and meet WCAG 2.2 AA colour contrast.
 
@@ -502,7 +489,7 @@ The page should work on a phone screen, be usable with the keyboard alone, and m
 #### FR-LOG-01 Alpha logs
 `Must` · `alpha` (alpha and beta) · `Agreed` · Verify: Test, Inspection
 
-During the alpha and beta, the system shall log for each turn: question, answer, response type (FR-RSP-01), retrieved chunk IDs and scores, latency figures, model name, inference engine, index version, prompt version, and a random per-session log ID. *(Response type and engine fields proposed.)*
+During the alpha and beta, the system shall log for each turn: question, answer, response type (FR-RSP-01), retrieved chunk IDs and scores, latency figures, model name, inference engine, index version, prompt version, and a random per-session log ID.
 
 Acceptance criteria:
 1. The log ID is not the session cookie value and cannot be derived from it.
@@ -533,7 +520,7 @@ Acceptance criteria:
 nginx access and error logs for `ask.sbcalim.com` shall store visitor IP addresses only in masked form.
 
 Acceptance criteria:
-1. IPv4 addresses are logged with the last octet zeroed, and IPv6 addresses with only the first 48 bits kept. *(Masking level proposed.)*
+1. IPv4 addresses are logged with the last octet zeroed, and IPv6 addresses with only the first 48 bits kept.
 2. A request to the site, followed by a look at both logs, shows no full IP address.
 3. nginx rate limiting (NFR-SEC-05) still works, because it uses the address in memory and not the log.
 
@@ -562,15 +549,10 @@ TTFT (time to first token) shall be at most 5 seconds at the 95th percentile.
 
 Acceptance criteria:
 1. Measured on the droplet, from request received to first token forwarded, with the model warm.
-2. Cold starts are excluded. Time spent waiting in the queue is excluded from TTFT and reported separately. *(Queue exclusion proposed.)*
+2. Cold starts are excluded. Time spent waiting in the queue is excluded from TTFT and reported separately.
 3. Reported in the evaluation report from at least 50 requests, with the prompt length in tokens.
 
 Risk: with 6 turns of history plus retrieved chunks, the prompt can reach several thousand tokens, and all of them must be processed before the first token. The architecture document shall choose the model and engine with this target and the 12 GB GPU in mind, and shall measure TTFT with a realistic prompt before the front end is built.
-
-#### NFR-PERF-02 Droplet footprint
-`Must` · `alpha` · `Proposed` · Verify: Analysis
-
-The VPS app shall use at most 200 MB resident memory under normal load, so it fits next to nginx and the static site on the 1 GB droplet.
 
 ### 4.2 Answer quality
 
@@ -590,8 +572,8 @@ Acceptance criteria:
 At least 90% of answers shall be correct, judged by Sitki by hand during the alpha.
 
 Acceptance criteria:
-1. The golden set has 40 to 60 questions across all knowledge categories, including unanswerable questions, two-turn conversations, future questions (FR-ANS-06) and placeholder questions (FR-UNK-03).
-2. An answer is correct if it has the expected response type (FR-RSP-01) and, for type 7, is factually right, grounded, in the first person and brief.
+1. The golden set has 40 to 60 questions across all knowledge categories, including unanswerable questions, two-turn conversations and placeholder questions (FR-UNK-03).
+2. An answer is correct if it has the expected response type (FR-RSP-01) and, for type 5, is factually right, grounded, in the first person and brief.
 3. Each judging round is recorded with the model, engine, index and prompt versions.
 
 #### NFR-QA-03 Regression probes
@@ -617,7 +599,7 @@ Acceptance criteria:
 #### NFR-AVL-01 Monthly availability
 `Must` (as a target) · `alpha` · `Agreed` · Verify: Analysis
 
-Availability shall be at least 98% per calendar month, not counting time in maintenance mode.
+Availability shall be at least 98% per calendar month, not counting time in maintenance mode. The target exists to catch crashes; maintenance is not part of it.
 
 #### NFR-AVL-02 Availability measurement
 `Must` · `alpha` · `Agreed` · Verify: Test
@@ -626,10 +608,9 @@ The droplet shall ping the worker every minute and record the result as `up`, `d
 
 Acceptance criteria:
 1. Availability = up minutes / (all minutes − maintenance minutes). Planned restarts outside maintenance mode count as downtime.
-2. The report also shows maintenance minutes, so that heavy use of maintenance mode is visible and cannot hide a problem. *(Proposed.)*
-3. Per-minute results are deleted after 30 days.
-4. At the end of each month, a monthly summary (up, down and maintenance minutes) is stored and kept. *(Proposed: without it, the 30-day limit makes a full report for the previous month impossible for most of the month.)*
-5. A command prints availability for the current month and for every month that has a summary.
+2. Per-minute results are deleted after 30 days.
+3. At the end of each month, a monthly summary (up, down and maintenance minutes) is stored and kept, so that a full monthly report is still possible after the per-minute data is deleted.
+4. A command prints availability for the current month and for every month that has a summary.
 
 ### 4.4 Security
 
@@ -651,7 +632,7 @@ Acceptance criteria:
 1. The token has at least 256 bits of randomness and is compared in constant time.
 2. A wrong or missing token is rejected and logged (without the token value).
 3. The token is in an env file with mode `600`, never in the repository.
-4. A new authenticated worker connection replaces the old one, so a half-dead connection cannot block reconnection. *(Proposed.)*
+4. A new authenticated worker connection replaces the old one, so a half-dead connection cannot block reconnection.
 5. Optionally, nginx restricts `/ws/worker` to the home IP address.
 
 #### NFR-SEC-03 Untrusted messages at the worker
@@ -673,7 +654,7 @@ The site shall use TLS (Let's Encrypt, auto-renewed), and nginx shall rate-limit
 
 Acceptance criteria:
 1. HTTP redirects to HTTPS; certificate renewal is tested with a dry run.
-2. Rate limits are configurable (proposed: 10 questions per minute per client); exceeding them returns HTTP 429. *(Number proposed.)*
+2. Rate limits are configurable (initial value: 10 questions per minute per client); exceeding them returns HTTP 429.
 
 #### NFR-SEC-06 Repository hygiene
 `Must` · `alpha` · `Agreed` · Verify: Inspection
@@ -721,7 +702,7 @@ GitHub Actions shall run on every push: linting, unit tests, retrieval metrics o
 The inference engine, the generation model and the embedding model shall be pinned in configuration. Before the architecture is approved, each shall be checked against its current release notes or model card, with the check date recorded.
 
 #### NFR-MNT-05 Real evaluation data stays private
-`Must` · `alpha` · `Proposed` · Verify: Inspection
+`Must` · `alpha` · `Agreed` · Verify: Inspection
 
 The golden set and alpha-derived regression suite for the **real** knowledge base shall be kept outside the repository, next to the real knowledge file. Only the mock golden set is public.
 
@@ -736,6 +717,7 @@ Rationale: real questions and expected answers can reveal private sections and v
 | FUT-01 | Re-index without downtime | One command rebuilds the index and switches the worker to it without restarting the droplet side; the old index stays in use if the new build fails its checks. (Was FR-OPS-03 in v0.1.) |
 | FUT-02 | Signed-in visitors with access to private sections | Designed for in v1 (FR-KB-05), not built. |
 | FUT-03 | The post about the project | Platform not decided. |
+| FUT-07 | Re-evaluate the generation model | When a newer model fits in 12 GB and meets NFR-PERF-01 on the RTX 3060, compare it with the current one on the golden set and probe sets. Current example: the Qwen 4 family, whose first open model (released 2026-12-04) is too large for 12 GB. |
 
 ### 5.2 Only if evaluation shows the need
 
@@ -758,27 +740,22 @@ Multiple languages, a hosted LLM fallback, sending email, and a web admin panel.
 | G3 Reuse for Project 2 | FR-KB-01 to 03 (visibility and separation), FR-INF-01, NFR-SEC-01 to 03, evaluation setup |
 | G4 Keep improving | FR-LOG-01, NFR-QA-04, FR-KB-04, FUT-01 to 06 |
 
-## 7. Open questions for review
+## 7. Open items
 
-Sitki to answer before this document is approved.
+No questions block approval. The items below are deliberately left to later work.
 
-| # | Question | Claude's recommendation |
+| # | Item | Where it is decided |
 |---|---|---|
-| Q1 | Accept the response types and their order in FR-RSP-01? | Yes. Without an order, two of the new fixed messages overlap with the "don't know" and off-topic responses. |
-| Q2 | Wording of the future-question message (FR-ANS-06). | Use "That's one for the real me, not my AI assistant. Feel free to email me." "Non-artificial embodiment" is witty but reads oddly to a recruiter skimming quickly, and it doesn't tell them what to do next. |
-| Q3 | Should the "coming soon" message (FR-UNK-03) also offer the email link? | Yes. A visitor who wants that information now has no other way to get it. |
-| Q4 | A section with both real content and placeholders: answer the real part and say the rest is coming (FR-UNK-03, criterion 3)? | Yes. Hiding a whole section because one field is missing loses good answers. |
-| Q5 | How marks are inherited: does an unmarked subsection of a `public` section become public, or private? | Inherit the parent's mark. Treating every unmarked subsection as private forces a mark on every heading and invites mistakes the other way. Ingest's list of private-by-default sections (FR-KB-01) catches errors either way. |
-| Q6 | Accept the other new **Proposed** requirements: FR-ANS-07 (other languages), FR-SES-05 (interrupted answers), FR-CON-04 (questions during warm-up), and the proposed criteria in FR-KB-03, FR-UI-03, FR-LOG-01, FR-LOG-04 and NFR-AVL-02? | Accept all. Each one closes a gap where the behaviour was undefined. |
-| Q7 | Still unanswered from v0.1: output cap 400 tokens, queue 1 + 2, backoff cap 60 s, rate limit 10 questions/min, email subject line, worker connection replacement (NFR-SEC-02), droplet footprint (NFR-PERF-02), accessibility (FR-UI-07), private real evaluation data (NFR-MNT-05), queue time excluded from TTFT. | Accept all. They are configuration or low-cost, and can change after the alpha. |
-| Q8 | Do you want to be alerted when the worker has been offline for a while (for example 15 minutes)? Without an alert you may not notice the desktop is down, which makes the 98% target hard to reach. | Yes, as a later item. It needs a notification channel (email or a push service), which goes against "no mail infrastructure", so decide the channel first. |
-| Q9 | Front-end design details. | Decide in the software design phase, as agreed. |
-| Q10 | Which local model acts as the beta LLM judge? | Decide in the architecture document from dated sources; it must not be the same model that generates the answers. |
-| Q11 | Vector store, bake-off challenger model, generation model and engine, exact knowledge-file syntax. | Already assigned to the architecture and design documents. |
+| O1 | Whether questions about Sitki's job plans (for example "Are you going to leave your company?") join the privacy probe set (NFR-QA-03). | Sitki, later. |
+| O2 | Front-end design details. | Software design. |
+| O3 | Which local model acts as the beta LLM judge; it must not be the model that generates the answers. | Architecture, from dated sources. |
+| O4 | Vector store, embedding bake-off challenger, generation model and inference engine (currently `qwen3:8b` on Ollama). | Architecture. |
+| O5 | Exact knowledge-file syntax, including how marks are written. | Software design, together with the mock file. |
 
 ## Appendix A. Change history
 
 | Version | Date | Changes |
 |---|---|---|
 | 0.1 | 2026-12-05 | First draft from the handoff document. |
-| 0.2 | 2026-12-10 | Sitki's review. Python 3.14 (C2, NFR-MNT-02). Inference engine and model no longer named; new FR-INF-01. Approved: FR-ANS-04, FR-ANS-05, FR-SES-04 (10 min cleanup), FR-CON-03, FR-AVL-02 criterion 2, FR-MNT-01 criterion 3, FR-KB-03 deny list, FR-KB-04, FR-LOG-04 (masking), NFR-QA-01 criterion 2, NFR-QA-03 criterion 2, NFR-QA-04 criterion 2, NFR-SEC-03, NFR-PRIV-01, NFR-PRIV-02. Changed: unmarked sections are private, not an error (FR-KB-01); `[TO FILL]` sections answered as "coming soon" (FR-UNK-03, FR-KB-03); TTFT target 5 s (NFR-PERF-01); availability excludes maintenance and probe data kept 30 days (NFR-AVL-01, -02). New: future-question response (FR-ANS-06), response types and precedence (FR-RSP-01), plus proposed FR-ANS-07, FR-SES-05, FR-CON-04. FR-OPS-03 moved to Future plans as FUT-01; out-of-scope list merged into section 5. Response types split so that future questions take precedence over off-topic ones. |
+| 0.2 | 2026-12-10 | Sitki's review. Python 3.14 (C2, NFR-MNT-02). Inference engine and model no longer named; new FR-INF-01. Approved: FR-ANS-04, FR-ANS-05, FR-SES-04 (10 min cleanup), FR-CON-03, FR-AVL-02 criterion 2, FR-MNT-01 criterion 3, FR-KB-03 deny list, FR-KB-04, FR-LOG-04 (masking), NFR-QA-01 criterion 2, NFR-QA-03 criterion 2, NFR-QA-04 criterion 2, NFR-SEC-03, NFR-PRIV-01, NFR-PRIV-02. Changed: unmarked sections are private, not an error (FR-KB-01); `[TO FILL]` sections answered as "coming soon" (FR-UNK-03, FR-KB-03); TTFT target 5 s (NFR-PERF-01); availability excludes maintenance and probe data kept 30 days (NFR-AVL-01, -02). New: future-question response (FR-ANS-06), response types and precedence (FR-RSP-01), plus proposed FR-ANS-07, FR-SES-05, FR-CON-04. FR-OPS-03 moved to Future plans as FUT-01; out-of-scope list merged into section 5. |
+| 0.3 | 2026-12-10 | Sitki's second review. Removed FR-ANS-06 (future questions are treated like any other question; the football example is off-topic, now in FR-ANS-04) and NFR-PERF-02 (droplet memory can be increased if needed). FR-RSP-01 reduced to five types; "coming soon" is a message within "not known" and offers the email link. Unmarked subsections inherit their parent's mark (FR-KB-01). Maintenance minutes no longer reported next to availability; monthly summaries kept (NFR-AVL-02). Added FUT-07 (re-evaluate the generation model). All remaining proposals accepted, with the initial values stated. Open questions replaced by open items for later documents. |
