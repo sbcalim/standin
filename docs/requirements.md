@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | `docs/requirements.md` |
-| Version | 0.3 (draft for approval) |
+| Version | 1.0 |
 | Date | 2026-12-10 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Draft. All requirements agreed; waiting for final approval |
+| Status | Approved by Sitki on 2026-12-10 |
 | Next documents | `docs/architecture.md`, then `docs/design/*.md` |
 
 ## 1. Introduction
@@ -759,3 +759,4 @@ No questions block approval. The items below are deliberately left to later work
 | 0.1 | 2026-12-05 | First draft from the handoff document. |
 | 0.2 | 2026-12-10 | Sitki's review. Python 3.14 (C2, NFR-MNT-02). Inference engine and model no longer named; new FR-INF-01. Approved: FR-ANS-04, FR-ANS-05, FR-SES-04 (10 min cleanup), FR-CON-03, FR-AVL-02 criterion 2, FR-MNT-01 criterion 3, FR-KB-03 deny list, FR-KB-04, FR-LOG-04 (masking), NFR-QA-01 criterion 2, NFR-QA-03 criterion 2, NFR-QA-04 criterion 2, NFR-SEC-03, NFR-PRIV-01, NFR-PRIV-02. Changed: unmarked sections are private, not an error (FR-KB-01); `[TO FILL]` sections answered as "coming soon" (FR-UNK-03, FR-KB-03); TTFT target 5 s (NFR-PERF-01); availability excludes maintenance and probe data kept 30 days (NFR-AVL-01, -02). New: future-question response (FR-ANS-06), response types and precedence (FR-RSP-01), plus proposed FR-ANS-07, FR-SES-05, FR-CON-04. FR-OPS-03 moved to Future plans as FUT-01; out-of-scope list merged into section 5. |
 | 0.3 | 2026-12-10 | Sitki's second review. Removed FR-ANS-06 (future questions are treated like any other question; the football example is off-topic, now in FR-ANS-04) and NFR-PERF-02 (droplet memory can be increased if needed). FR-RSP-01 reduced to five types; "coming soon" is a message within "not known" and offers the email link. Unmarked subsections inherit their parent's mark (FR-KB-01). Maintenance minutes no longer reported next to availability; monthly summaries kept (NFR-AVL-02). Added FUT-07 (re-evaluate the generation model). All remaining proposals accepted, with the initial values stated. Open questions replaced by open items for later documents. |
+| 1.0 | 2026-12-10 | Approved by Sitki without changes to v0.3. |
