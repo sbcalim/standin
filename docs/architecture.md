@@ -1,0 +1,675 @@
+# standin: Architecture
+
+## 1. Introduction
+
+This draft (v0.1) proposes how standin is built to meet requirements v1.0. Its main new choices are a flat in-memory index (NumPy for dense search, `bm25s` for keyword search) instead of a vector database, a response-type pipeline that keeps every decline message out of the model's hands, and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
+
+|  |  |
+| --- | --- |
+| Document | `docs/architecture.md` |
+| Version | 0.1 |
+| Date | 2026-12-13 |
+| Author | Claude (drafted), Sitki (owner, reviewer) |
+| Status | Draft for review; not approved |
+| Inputs | `docs/requirements.md` v1.0 (tag `requirements-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
+| Next documents | `docs/design/*.md` |
+
+### 1.1 Purpose and scope
+
+This document fixes the system's parts, how they talk to each other, where they run, and the decisions behind them. Every decision traces to requirement IDs (section 10).
+
+It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exact wire formats, database schemas, class names or configuration keys. Those belong to the software design documents.
+
+### 1.2 Conventions
+
+- **Decided:** agreed by Sitki before this document (requirements or handoff). Recorded here, not reopened.
+- **Proposed:** added by Claude in this draft. Each needs Sitki's yes or no. Section 12 lists the questions that block approval.
+- Diagrams use Mermaid. Container and component views follow the C4 model (Context, Containers, Components, Code), drawn as Mermaid flowcharts because GitHub renders those reliably.
+
+| Abbreviation | Meaning |
+| --- | --- |
+| ADR | Architecture decision record: one decision, its options, the choice and its consequences |
+| ANN | Approximate nearest neighbour search, the index type vector databases use for large collections |
+| KV cache | Key-value cache: the attention state the model keeps for tokens it has already processed |
+| MRR | Mean reciprocal rank: the average of 1 / rank of the first relevant result |
+| p95 | 95th percentile |
+| RRF | Reciprocal rank fusion: merges ranked lists by summing 1 / (k + rank) |
+| SSE | Server-sent events: a one-way HTTP stream of typed text events |
+| TTFT | Time to first token |
+| WAL | Write-ahead logging, a SQLite journal mode that lets readers and one writer work at the same time |
+
+### 1.3 Time-sensitive facts (checked 2026-12-13, NFR-MNT-04)
+
+| Item | Fact used here | Source | Confidence |
+| --- | --- | --- | --- |
+| Ollama | Latest release v0.40.22, published 2026-12-11 | Release trackers (section 13) | Secondary sources; confirm on the GitHub releases page before approval |
+| `qwen3:8b` | 5.2 GB download, 40K context window, 36 layers, Apache 2.0; library entry last updated about 10 months ago | Ollama library | Primary |
+| PyTorch | 2.15 ships wheels for Python 3.11 to 3.15, including 3.14 | Package index metadata, PyTorch notice of 2026-09-16 | Good |
+| `bm25s` | 0.3.9, released 2026-05-13, MIT, built on NumPy and SciPy | Package index mirror | Good; check for a newer release when pinning |
+| Qwen3-Embedding-0.6B | 0.6B parameters, 1024 dimensions, 32K tokens, Apache 2.0, query-side instruction | Hugging Face model card | Primary |
+| `gemma4:12b` | About 7.6 GB at 4-bit in Ollama, Apache 2.0, released 2026-06-03 | Several 2026 guides | Secondary; check the Ollama library entry when pinning |
+| RTX 3060 prefill | Qwen3 8B Q4\_K: about 1,697 tokens/s at 4K context, 1,119 tokens/s at 16K (llama.cpp) | Hardware Corner benchmark | Secondary; section 8 asks Sitki to measure |
+
+`bge-base-en-v1.5` was not rechecked in this session; its model card must be checked when it is pinned.
+
+## 2. System context
+
+The browser only ever talks to the droplet; the desktop only ever dials out. Nothing on the internet can open a connection to the desktop for standin (NFR-SEC-01).
+
+```mermaid
+flowchart LR
+  V[Website visitor] -- HTTPS --> D
+  subgraph standin
+    D[Droplet<br/>ask.sbcalim.com<br/>site, sessions, queue]
+    H[Home desktop<br/>retrieval, model]
+    H -- outbound WSS,<br/>bearer token --> D
+  end
+  O[Sitki] -- SSH via reverse tunnel:<br/>edit knowledge file, ingest,<br/>maintenance mode --> H
+  D -. mailto: link .-> E[Visitor's email client]
+  E -- email --> O
+  R[Repository reader] -- reads --> G[GitHub repo standin]
+```
+
+### 2.1 Constraints that shape the architecture
+
+| ID | Constraint | Architectural consequence |
+| --- | --- | --- |
+| C1 | No hosted LLM or embedding API | Generation, embedding and evaluation all run on the desktop |
+| C3 | One RTX 3060 12 GB | One generation at a time; the model and the judge cannot both be resident (ADR-09) |
+| C4 | Droplet with 1 vCPU, 1 GB RAM | The droplet holds no model and no index; it relays, queues and stores sessions |
+| A1 | Usually 1 visitor, at most 2 | A single in-memory queue in one process is enough (ADR-01) |
+| A3 | A few hundred chunks | Brute-force search beats any index structure (ADR-03) |
+| NFR-SEC-01 | No inbound path to the desktop | The desktop opens the bridge; the droplet never calls the desktop |
+| NFR-SEC-03 | A compromised droplet must not control the desktop | The worker accepts only a closed set of message types and can only retrieve and generate |
+
+## 3. Containers
+
+Nine containers on two machines. The droplet side owns everything with state (sessions, queue, logs, availability); the desktop side is stateless between requests (FR-SES-03) and owns everything that needs the GPU or the knowledge base.
+
+```mermaid
+flowchart TB
+  B[Browser<br/>static page + JS]
+  subgraph DROPLET[Droplet, Ubuntu 24.04]
+    N[nginx<br/>TLS, static files, routes,<br/>rate limits, masked logs]
+    A[VPS app<br/>FastAPI + uvicorn, 1 process<br/>127.0.0.1:8000]
+    S[(SQLite<br/>sessions, logs,<br/>availability)]
+  end
+  subgraph DESKTOP[Home desktop, Kubuntu 26.04]
+    W[Worker<br/>bridge client, response-type pipeline,<br/>retrieval, prompt, model manager]
+    X[(Public index<br/>files on disk)]
+    P[(Private index<br/>files on disk, unused in v1)]
+    E[Inference engine<br/>Ollama, 127.0.0.1:11434]
+    I[Ingest CLI<br/>run by hand]
+    K[(Knowledge file, deny list,<br/>real golden set<br/>outside the repo)]
+  end
+  B -- HTTPS --> N
+  N -- HTTP --> A
+  A --> S
+  W -- WSS /ws/worker --> N
+  W -- reads at start --> X
+  W -- HTTP, stream --> E
+  I -- reads --> K
+  I -- writes --> X
+  I -- writes --> P
+```
+
+| Container | Runs as | Responsibility | Key requirements |
+| --- | --- | --- | --- |
+| Browser page | Static HTML, CSS, JS served by nginx | AI label, data notice, input counter, plain-text rendering, state messages, warm-up call on load | FR-UI-01 to 07, FR-MOD-02 |
+| nginx | Existing system service | TLS, HTTP to HTTPS, static files, proxy to the VPS app with buffering off for answers, WebSocket upgrade, per-client rate limits, IP masking in logs | FR-STR-01, FR-LOG-04, NFR-SEC-05 |
+| VPS app | `standin-vps.service`, one uvicorn process | Sessions, queue, timeouts, availability state, worker link, logs, housekeeping | FR-SES, FR-CON, FR-AVL, FR-LOG, NFR-AVL-02 |
+| SQLite | File on the droplet, WAL mode | Session history, alpha and beta logs, availability data | FR-SES-03, FR-LOG-01, NFR-AVL-02 |
+| Worker | `standin-worker.service` on the desktop | Validate messages, decide the response type, retrieve, build the prompt, stream generation, manage the model | FR-RSP-01, FR-ANS, FR-UNK, FR-INF-01, FR-MNT-01, NFR-SEC-03 |
+| Public index | Directory of files per build | Chunks, dense vectors, BM25 data, manifest with version ID | FR-KB-02, FR-KB-04 |
+| Private index | Same format, separate directory | Built for FR-KB-05; no v1 code path loads it | FR-KB-02, FR-KB-05 |
+| Inference engine | `ollama.service` | Load, keep, unload the model; stream tokens | FR-INF-01, FR-MOD-01 |
+| Ingest CLI | `uv run` command, by hand | Build both indexes from the knowledge file with all checks | FR-KB-01 to 04 |
+
+Retrieval and the embedding model are libraries inside the worker process, not separate services: an extra hop would add latency and an extra failure point for no gain at this size. The `retrieval/` package is shared by the worker, ingest and `eval/` (NFR-MNT-01).
+
+## 4. Components
+
+### 4.1 VPS app
+
+```mermaid
+flowchart LR
+  R[HTTP routes<br/>POST /ask, GET /status,<br/>POST /warmup] --> G[Input guard<br/>empty or over 500 chars]
+  R --> SS[Session store]
+  R --> Q[Turn coordinator<br/>FIFO queue 1+2,<br/>60 s and 120 s timers]
+  Q --> L[Worker link<br/>WS endpoint, token check,<br/>replace old connection,<br/>heartbeat]
+  L --> ST[State tracker<br/>online, warming,<br/>maintenance, offline]
+  R --> ST
+  Q --> LG[Log writer<br/>alpha and beta only]
+  PR[Availability prober<br/>every minute] --> L
+  PR --> DB[(SQLite)]
+  HK[Housekeeping<br/>sessions 10 min, logs daily,<br/>monthly summaries] --> DB
+  SS --> DB
+  LG --> DB
+```
+
+| Component | Does | Requirements |
+| --- | --- | --- |
+| HTTP routes | `/ask` streams the answer as SSE; `/status` returns only the state; `/warmup` asks the worker to load the model | FR-STR-01, FR-AVL-02, FR-MOD-02 |
+| Input guard | Rejects empty input and input over 500 characters with HTTP 413 or 422 before anything else runs: response type 1 | FR-UI-04, FR-RSP-01 |
+| Session store | Random 128-bit cookie ID, 30-minute expiry, last 6 complete turns, history built only from the server's own store | FR-SES-01 to 05 |
+| Turn coordinator | Single FIFO queue: 1 generating plus 2 waiting, busy reply within 1 s, queue position events, 60 s generation limit, 120 s warm-up limit counted separately; stores a turn only when it ends cleanly | FR-CON-01 to 04, FR-SES-05 |
+| Worker link | Accepts the worker's WebSocket, checks the token in constant time, replaces an older connection, sends a ping every 5 s and treats 10 s of silence as disconnected | NFR-SEC-02, FR-AVL-01 |
+| State tracker | Derives the public state from the connection and the worker's reports | FR-AVL-01, FR-AVL-02, FR-MNT-01 |
+| Log writer | Writes one row per turn with a random per-session log ID; switched off by configuration in 1.0 | FR-LOG-01, FR-LOG-03 |
+| Availability prober | Records `up`, `down` or `maintenance` every minute from an application-level ping | NFR-AVL-02 |
+| Housekeeping | Background tasks in the same process; see ADR-10 | FR-SES-04, FR-LOG-02, NFR-AVL-02 |
+
+### 4.2 Worker
+
+```mermaid
+flowchart LR
+  BC[Bridge client<br/>dial out, backoff to 60 s] --> MV[Message validator<br/>closed set of types,<br/>size limits]
+  MV --> RH[Request handler]
+  RH --> RT[Response-type pipeline]
+  RT --> RET[Retriever<br/>query embedder, dense,<br/>BM25, RRF]
+  RET --> IX[(Public index)]
+  RT --> PB[Prompt builder<br/>versioned system prompt]
+  PB --> EI[Engine interface]
+  EI --> OE[Ollama engine]
+  EI -.tests.-> FE[Fake engine]
+  RH --> MM[Model manager<br/>single-flight load,<br/>residency]
+  MM --> EI
+  MS[Maintenance switch<br/>file on disk] --> RH
+  MS --> MM
+  IL[Index loader<br/>public-only check,<br/>version ID] --> IX
+```
+
+| Component | Does | Requirements |
+| --- | --- | --- |
+| Bridge client | Opens `wss://ask.sbcalim.com/ws/worker` with the bearer token, reconnects with exponential backoff capped at 60 s, sends a hello with state, engine, model and index version | FR-AVL-03, NFR-SEC-02, FR-KB-04 |
+| Message validator | Accepts only `ask`, `warmup` and `ping`; checks structure and size; drops and logs anything else | NFR-SEC-03 |
+| Response-type pipeline | Decides the response type in the order of FR-RSP-01 (ADR-08) | FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03 |
+| Retriever | Embeds the query on CPU, runs dense and BM25 search, fuses with RRF, returns top 5 with scores and section IDs | NFR-QA-01, ADR-03 to ADR-05 |
+| Prompt builder | Builds system prompt, history and chunks; the system prompt file is versioned and its version goes into logs | FR-ANS-01 to 03, FR-ANS-05 |
+| Engine interface | The only path to the engine; Ollama and fake implementations | FR-INF-01, ADR-06 |
+| Model manager | Warm-up on request, at most one load at a time, no warm-up in maintenance | FR-MOD-01, FR-MOD-02 |
+| Maintenance switch | `standin-worker maintenance on` and `off` write and remove a state file; the worker reads it at start and on change | FR-MNT-01 |
+| Index loader | Loads the public index at start and refuses to start if any chunk is not `public` | FR-KB-02 |
+
+### 4.3 Ingest
+
+A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → write the public and private index directories with a manifest → print the sections that became private by default (FR-KB-01 criterion 4).
+
+## 5. Runtime views
+
+### 5.1 One question
+
+The VPS app owns the queue and the timers; the worker decides the response type and generates; only a turn that ends cleanly is stored.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant B as Browser
+  participant A as VPS app
+  participant DB as SQLite
+  participant W as Worker
+  participant E as Inference engine
+  B->>A: POST /ask (cookie, question)
+  A->>A: Input guard (type 1 if empty or over 500 chars)
+  A->>DB: Load last 6 complete turns
+  alt Queue full (1 + 2)
+    A-->>B: busy (within 1 s)
+  else Accepted
+    A-->>B: queued (position), while waiting
+    A->>W: ask {id, question, history}
+    W->>W: Validate message, rule checks (ADR-08)
+    W->>W: Retrieve: embed query, dense + BM25, RRF
+    alt Type 2, 3 or 4 decided without the model
+      W-->>A: done {type, message key}
+    else Model needed
+      W->>E: generate (stream, max 400 tokens)
+      E-->>W: tokens
+      W->>W: Hold first tokens until the type marker is read
+      W-->>A: token, token, ...
+      A-->>B: token events
+      W-->>A: done {type, stats, versions}
+    end
+    A->>DB: Store turn (only if done) and log row (alpha, beta)
+    A-->>B: end {type}
+  end
+  Note over A,W: 60 s generation limit and 120 s warm-up limit run in the VPS app;<br/>on expiry it sends stop to the worker and an error to the browser
+```
+
+The browser builds the `mailto:` link itself from the question and the type (FR-UNK-02), so the server stores no address and sends no email.
+
+### 5.2 Availability states
+
+```mermaid
+stateDiagram-v2
+  [*] --> offline
+  offline --> online: worker connects, not in maintenance
+  offline --> maintenance: worker connects in maintenance
+  online --> warming: page load or question, model not loaded
+  warming --> online: model loaded
+  warming --> online: load failed (waiting visitors get an error)
+  online --> maintenance: maintenance on
+  warming --> maintenance: maintenance on
+  maintenance --> online: maintenance off
+  online --> offline: no heartbeat for 10 s
+  warming --> offline: no heartbeat for 10 s
+  maintenance --> offline: no heartbeat for 10 s
+```
+
+**Proposed (question Q3):** a connected worker whose model is not loaded reports `online`, because it accepts questions and a question starts the warm-up (FR-CON-04). The page's own warm-up call moves it to `warming` at once (FR-MOD-02). In `maintenance`, the page shows the offline message (FR-MNT-01).
+
+### 5.3 Worker connection
+
+```mermaid
+stateDiagram-v2
+  [*] --> Connecting
+  Connecting --> Connected: upgrade accepted, hello sent
+  Connecting --> Backoff: refused, wrong token, network error
+  Connected --> Backoff: socket closed, ping timeout, replaced by a newer connection
+  Backoff --> Connecting: delay 1, 2, 4 ... capped at 60 s, with jitter
+  note right of Connected: backoff resets after a successful hello
+```
+
+The VPS app keeps at most one worker connection: a newly authenticated connection replaces the old one (NFR-SEC-02 criterion 4). Pending requests on the old connection end with an interrupted-answer error (FR-SES-05).
+
+### 5.4 Bridge messages
+
+All messages are JSON over one WebSocket, each with a request ID where it applies. Exact fields belong to the design document.
+
+| Direction | Type | Purpose |
+| --- | --- | --- |
+| Droplet → worker | `ask` | Question and history for one turn |
+| Droplet → worker | `warmup` | Load the model if not loaded and not in maintenance |
+| Droplet → worker | `stop` | Stop the generation for a request ID (timeout) |
+| Droplet → worker | `ping` | Application-level liveness check for the availability probe |
+| Worker → droplet | `hello` | State, engine, model, index version and prompt version after connecting |
+| Worker → droplet | `state` | `ready`, `cold`, `loading`, `maintenance` or `engine_down` |
+| Worker → droplet | `token` | One piece of streamed answer text |
+| Worker → droplet | `done` | Response type, chunk IDs and scores, timings, versions |
+| Worker → droplet | `error` | Engine error or refusal; ends the turn |
+| Worker → droplet | `pong` | Reply to `ping` |
+
+`stop` is not in the handoff's list but is needed for FR-CON-03 (Proposed). The worker treats any other type, any oversized message and any malformed field as invalid: it drops the message and logs the event without its content (NFR-SEC-03).
+
+### 5.5 Browser stream
+
+**Proposed:** `/ask` answers with an SSE stream read through `fetch`, with typed events: `queued`, `warming`, `token`, `end` (carries the response type) and `error`. Typed events let one stream carry the queue position, the warm-up indicator and the final type that FR-UI-06 needs, which a plain text stream cannot.
+
+## 6. Deployment view
+
+Every standin process listens on `127.0.0.1`; the droplet exposes only 22, 80 and 443, and the desktop exposes nothing (NFR-SEC-01). Paths and unit names below are Proposed; the design document fixes them.
+
+```mermaid
+flowchart LR
+  subgraph INTERNET[Internet]
+    BR[Visitor browser]
+  end
+  subgraph DO[Droplet 167.99.222.254, ports 22, 80, 443 only]
+    NG[nginx :443<br/>/ static files<br/>/ask, /warmup rate-limited<br/>/status<br/>/ws/worker upgrade]
+    VPS[standin-vps.service<br/>uvicorn 127.0.0.1:8000, 1 worker]
+    DBF[(/var/lib/standin/standin.db)]
+    SSHD[sshd :22<br/>tunnel user]
+  end
+  subgraph HOME[Home desktop, no inbound ports for standin]
+    WK[standin-worker.service]
+    OL[ollama.service<br/>127.0.0.1:11434]
+    TUN[Existing reverse SSH tunnel<br/>-R 2222]
+  end
+  BR -- HTTPS --> NG
+  NG --> VPS
+  VPS --> DBF
+  WK -- outbound WSS --> NG
+  WK --> OL
+  TUN -- outbound SSH --> SSHD
+```
+
+| Item | Droplet | Desktop |
+| --- | --- | --- |
+| Services | nginx (existing), `standin-vps.service`, certificate renewal timer | `ollama.service`, `standin-worker.service` (After and Wants `ollama.service`), existing tunnel service |
+| Restart policy | `Restart=on-failure`, enabled at boot (FR-OPS-02) | Same; the worker restarts if it crashes (FR-AVL-03) |
+| Python | 3.14 installed by `uv`, not the system 3.12 (NFR-MNT-02) | 3.14 installed by `uv` |
+| Secrets | `/etc/standin/vps.env`, mode 600: worker token | `~/.config/standin/worker.env`, mode 600: same token |
+| State on disk | SQLite database | Index directories, maintenance state file, real knowledge file, deny list, real golden set |
+| Config in the repo | `deploy/nginx/ask.sbcalim.com.conf`, `deploy/systemd/*.service` | `deploy/systemd/*.service` |
+
+nginx specifics:
+
+- `/ask` has `proxy_buffering off` and a read timeout above the 60 s generation limit plus the 120 s warm-up limit, so nginx never cuts a valid answer (FR-STR-01).
+- `/ask` and `/warmup` share a `limit_req` zone keyed on the client address, 10 requests per minute, returning 429 (NFR-SEC-05).
+- A custom `log_format` writes a masked address built with `map` rules: IPv4 with the last octet zeroed, IPv6 with the first 48 bits kept (FR-LOG-04). The rate limiter still uses the real address in memory.
+- Restricting `/ws/worker` to the home address is optional (NFR-SEC-02 criterion 5). **Proposed: do not enable it in v1.** If the home address is dynamic, a change would take the site offline until the config is edited, and the token already protects the route.
+
+## 7. Data, privacy and retention
+
+| Data | Where | Kept | Deleted by | Requirements |
+| --- | --- | --- | --- | --- |
+| Session history (last 6 complete turns) | SQLite, droplet | Until 30 minutes inactive | Housekeeping, every 10 minutes | FR-SES-01 to 04 |
+| Turn logs (alpha, beta) | SQLite, droplet | 7 days | Housekeeping, hourly (requirement: at least daily) | FR-LOG-01, FR-LOG-02 |
+| Per-minute availability | SQLite, droplet | 30 days | Housekeeping, daily, only for months already summarised | NFR-AVL-02 |
+| Monthly availability summaries | SQLite, droplet | Indefinitely | Never | NFR-AVL-02 |
+| nginx logs | Droplet | **Proposed:** 14 days by logrotate | logrotate | FR-LOG-04 |
+| Worker journal | Desktop | journald default | journald | FR-SES-03 |
+| Indexes, knowledge file, deny list, real golden set | Desktop only | Until replaced | Sitki | FR-KB-02, FR-KB-03, NFR-MNT-05 |
+
+Two rules keep the promises in the data notice true:
+
+1. The worker logs request IDs, response types, timings and versions, never question or answer text. Otherwise the desktop journal would hold visitor input, which FR-SES-03 criterion 3 and the notice rule out.
+2. In 1.0, logging is off by configuration, and the existing log rows are deleted at release (FR-LOG-03). Session history and availability data remain.
+
+## 8. TTFT feasibility
+
+The estimate is about 2.0 s for a typical prompt and about 4.1 s for the worst case, under the 5 s p95 target (NFR-PERF-01) but with less than 1 s of margin at the worst case. The prefill speeds are secondary benchmark figures, so Sitki should measure before the design phase.
+
+### 8.1 Prompt length
+
+| Part | Typical (tokens) | Worst case (tokens) | Basis |
+| --- | --- | --- | --- |
+| System prompt | 500 | 500 | Estimate: persona, rules, type markers |
+| Retrieved chunks (top 5) | 1,850 | 1,850 | 5 × (350 + heading path) |
+| History (6 turns) | 630 | 3,150 | Typical 25-token question + 80-token answer; worst 125 + 400 per turn |
+| Question | 30 | 125 | 500 characters ≈ 125 tokens |
+| Chat template overhead | 90 | 90 | Estimate |
+| **Total** | **≈ 3,100** | **≈ 5,700** | Fits `num_ctx` 8192 with the 400-token output cap |
+
+### 8.2 Time
+
+| Step | Typical | Worst case | Basis |
+| --- | --- | --- | --- |
+| Retrieval (query embedding on CPU, dense, BM25, RRF) | ≈ 0.1 s | ≈ 0.2 s | Estimate; depends on the embedding model (ADR-04) |
+| Prefill | 1.8 s at ≈ 1,700 tokens/s | 3.8 s at ≈ 1,500 tokens/s | Hardware Corner: 1,697 tokens/s at 4K, 1,119 at 16K |
+| Type-marker hold-back (2 to 4 tokens) | ≈ 0.1 s | ≈ 0.1 s | About 40 tokens/s generation |
+| Bridge and nginx | < 0.1 s | < 0.1 s | Estimate |
+| **TTFT** | **≈ 2.0 s** | **≈ 4.1 s** |  |
+
+VRAM: `qwen3:8b` weights take about 5.2 GB. The KV cache at 8,192 tokens is about 1.1 GiB (36 layers × 8 key-value heads × 128 dimensions × 2 × 2 bytes ≈ 144 KiB per token). With compute buffers, the total stays near 7 to 7.5 GB, leaving about 4.5 GB free. That is not enough to keep a 12B judge loaded at the same time (ADR-09).
+
+If the measurement misses the target, the levers in order are: store a shortened form of past answers in the history, retrieve 4 chunks instead of 5, then try the engine's flash-attention and quantised KV-cache settings. Ollama can reuse the KV cache for a repeated prompt prefix, which would help follow-up turns, but with a single slot shared by all visitors the estimate does not count on it.
+
+### 8.3 Measurement before the design phase
+
+Sitki runs this once on the desktop, model warm, nothing else on the GPU:
+
+1. Build three prompts from the real knowledge file with the real chat template: about 1,000, 3,100 and 5,700 tokens.
+2. Send each prompt 50 times to Ollama with `think=False`, `num_ctx` 8192 and `keep_alive` -1.
+3. Record Ollama's `prompt_eval_count` and `prompt_eval_duration`, and the wall-clock time to the first streamed token.
+4. Report p50 and p95 for each size, the Ollama version and the model digest.
+
+Claude can write the script for this, as a file Sitki reviews and runs.
+
+## 9. Architecture decisions
+
+Ten ADRs. Three are fully Decided; the rest record Decided parts and add Proposed details that need Sitki's answer.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| 01 | Chat bridge: outbound WebSocket with bearer token | Decided |
+| 02 | Session store: SQLite on the droplet | Decided |
+| 03 | Vector store: flat NumPy matrix + `bm25s`, versioned index directories | Proposed |
+| 04 | Embedding: `bge-base-en-v1.5` default; Qwen3-Embedding-0.6B as challenger | Default decided; challenger and rule proposed |
+| 05 | Keyword search: BM25 fused by RRF, k = 60; threshold on raw scores | Fusion decided; threshold rule proposed |
+| 06 | Engine interface; Ollama; `qwen3:8b` | Decided; interface details proposed |
+| 07 | Model residency, warm-up, maintenance | Decided; details proposed |
+| 08 | Response-type pipeline | Proposed |
+| 09 | Evaluation; `gemma4:12b` as beta judge, two-phase | Proposed |
+| 10 | Data retention jobs | Proposed |
+
+### ADR-01 Chat bridge: outbound WebSocket with bearer token
+
+**Status:** Decided. **Requirements:** NFR-SEC-01 to 03, FR-AVL-01, FR-AVL-03, FR-STR-01.
+
+**Decision:** the worker dials `wss://ask.sbcalim.com/ws/worker`, authenticates with a 256-bit bearer token and keeps the socket open. The droplet pushes questions down it; answers stream back up.
+
+**Reasons:**
+
+- No inbound path to the desktop. If the droplet is compromised, the attacker reaches only the worker's message protocol, not a TCP port on the desktop.
+- The connection itself says whether the desktop is online, so offline detection needs no extra probe.
+- One full-duplex connection carries streaming, warm-up, stop and liveness.
+
+**Rejected:** a reverse SSH tunnel to a worker HTTP port (gives a compromised droplet a direct TCP path into a desktop service); Cloudflare Tunnel (third-party dependency, dropped on 2026-12-04); polling a queue on the droplet (adds latency to every token).
+
+**Consequences:** the VPS app must be exactly one process, because the socket and pending requests live in its memory. The worker must validate every message (NFR-SEC-03). Token rotation is manual: change both env files and restart both services.
+
+### ADR-02 Session store: SQLite on the droplet
+
+**Status:** Decided. **Requirements:** FR-SES-03, FR-LOG-01, NFR-AVL-02.
+
+**Decision:** one SQLite file in WAL mode, written only by the VPS app process. It holds sessions, logs and availability data.
+
+**Rejected:** Redis (another service on a 1 GB machine for data that fits in kilobytes); in-memory sessions (lost on restart, which FR-SES-03 forbids).
+
+**Consequences:** one writer, so no locking problems. Backups are not required: sessions expire in 30 minutes and logs in 7 days; only the monthly availability summaries have lasting value.
+
+### ADR-03 Vector store: flat in-memory index
+
+**Status:** Proposed (resolves O4, vector store). **Requirements:** FR-KB-02, FR-KB-04, FR-KB-05, NFR-MNT-02, NFR-MNT-03, A3.
+
+**Context:** a few hundred chunks (A3). At 500 chunks × 768 dimensions in float32, the whole dense index is about 1.5 MB, and a brute-force dot product over it takes well under a millisecond (estimate). The store must keep public and private data apart, support the public-only start check and a version ID, run in CI without services, and later allow a switch to a new index without downtime (FUT-01).
+
+**Decision:** no vector database. Each ingest build writes a directory per visibility level:
+
+- `chunks.jsonl`: chunk ID, section ID, heading path, text, visibility, placeholder flag.
+- `dense.npy`: L2-normalised float32 vectors, one row per chunk.
+- the saved `bm25s` index.
+- `manifest.json`: index version ID (content hash plus timestamp), visibility, embedding model ID and revision, chunker version, counts.
+
+The worker loads the public directory into memory at start: dense search is a matrix-vector product in NumPy; keyword search uses `bm25s`. A `current` pointer per visibility level names the active build, which makes FUT-01 a pointer swap later.
+
+**Options considered:**
+
+| Option | Verdict | Why |
+| --- | --- | --- |
+| Flat NumPy + `bm25s` | **Recommended** | Smallest dependency set, no service, trivially testable, fast enough by three orders of magnitude at this size |
+| Qdrant in local mode | Rejected for v1 | Strong hybrid search, but adds a storage engine and client for capabilities this corpus does not need. The right pick if Project 2 needs an ANN index at scale |
+| SQLite with sqlite-vec + FTS5 | Fallback | Attractive single file, but needs SQLite extension loading in the `uv`-managed Python 3.14 build, which is not verified, and FTS5's tokenizer differs from the evaluated BM25 |
+| LanceDB | Rejected | A columnar engine for large tables; nothing here needs it |
+
+**Honest trade-off:** "Qdrant" reads better on a CV than "NumPy". The counter is that choosing not to add infrastructure, and stating the trigger for adding it, is exactly the judgement an FDE interview probes. **Revisit when** the corpus passes about 20,000 chunks or retrieval exceeds 50 ms.
+
+**Consequences:** the worker refuses to start if the manifest's embedding model differs from the configured one, or if any chunk is not `public` (FR-KB-02). Changing the embedding model means a full re-index, which takes seconds at this size.
+
+### ADR-04 Embedding model and bake-off
+
+**Status:** default Decided; challenger and decision rule Proposed (resolves O4, challenger). **Requirements:** NFR-QA-01, C1, C2, NFR-MNT-04.
+
+**Default:** `bge-base-en-v1.5` on CPU at query time; queries get the prefix "Represent this sentence for searching relevant passages: ", documents none.
+
+**Challenger:** Qwen3-Embedding-0.6B. It is Apache 2.0, 1024 dimensions, takes a one-sentence task instruction on the query side only, and its published English benchmark results are far above the bge generation. Its costs: about five times the parameters (slower CPU query embedding, about 1.2 GB on disk) and larger vectors. Rejected as challenger: EmbeddingGemma-300m (Gemma licence rather than Apache 2.0, for no clear gain over the Qwen model); `nomic-embed-text` v1.5 (similar size to the default, so a smaller expected gain).
+
+**Bake-off method:** same chunks for both models; four runs (each model dense-only and hybrid); mock and real golden sets; metrics recall@5, MRR, p95 CPU time for one query embedding on the i7-12700, and full indexing time.
+
+**Proposed decision rule:** switch to the challenger only if its hybrid recall@5 on the real golden set is at least 3 points higher, or reaches the 90% target where the default does not, and its p95 query-embedding time stays under 150 ms. Otherwise keep the default. The result updates this ADR with its date.
+
+### ADR-05 Keyword search, fusion and threshold
+
+**Status:** fusion Decided; candidate counts and threshold rule Proposed. **Requirements:** NFR-QA-01, FR-UNK-01.
+
+**Decision:** dense search and BM25 each return their top 20; RRF with k = 60 fuses them; the top 5 fused chunks go to the prompt.
+
+**Proposed threshold rule:** RRF scores depend only on ranks, so they carry no information about how relevant the best match is, and cannot be thresholded. The "not known" decision therefore uses the raw scores: a question passes if the best dense cosine score reaches the dense threshold, or the best BM25 score reaches the BM25 threshold. The BM25 path keeps questions about proper nouns (employers, products) from being declined when the dense score is low. Both thresholds are configuration values tuned on the labelled in-scope and out-of-scope set (FR-UNK-01 criterion 1).
+
+### ADR-06 Inference engine interface, engine and model
+
+**Status:** engine and model Decided (resolves O4, engine and model); interface details Proposed. **Requirements:** FR-INF-01, FR-MOD-01, FR-MOD-02, FR-CON-03, NFR-SEC-04, NFR-MNT-04.
+
+**Interface** (one module per engine, selected by configuration):
+
+| Operation | Purpose | Ollama mapping (to confirm in the design) |
+| --- | --- | --- |
+| `generate(messages, max_tokens, temperature)` | Async stream of text pieces | `POST /api/chat`, `stream: true`, `think: false`, `options.num_ctx` 8192, `options.num_predict` 400, `keep_alive: -1` |
+| `load()` | Load and keep the model | Request with no messages and `keep_alive: -1` |
+| `unload()` | Free the GPU | Request with `keep_alive: 0` (same effect as `ollama stop`) |
+| `is_loaded()` | Warm-up decisions and state | `GET /api/ps` |
+| `stop(request_id)` | End a generation (timeout) | Cancel the streaming request; the design must test that Ollama then stops generating |
+| `describe()` | Engine, version, model and digest for logs and `hello` | `GET /api/version`, `POST /api/show` |
+
+**Proposed:** call Ollama's HTTP API with `httpx` rather than the `ollama` Python package. Stop and residency depend on exact control of the stream and of `keep_alive`, and the engine module is the only place that would import either. The fake engine implements the same interface for tests.
+
+**Model:** `qwen3:8b` at 4-bit, `think=False`, temperature 0.2 (inside the agreed 0.1 to 0.3), `num_ctx` 8192, pinned by **digest**, not only by tag, because library tags are updated. Its library entry was last updated about 10 months before this check, and newer open models that fit 12 GB exist (for example Gemma 4 12B, released 2026-06-03). That is a reason to run FUT-07 once the golden set exists, not to switch now without evidence.
+
+No tools or function calling are ever passed to the engine (NFR-SEC-04).
+
+### ADR-07 Model residency, warm-up and maintenance mode
+
+**Status:** behaviour Decided (FR-MOD-01, FR-MOD-02, FR-MNT-01); mechanics Proposed.
+
+- **Residency:** every request to Ollama carries `keep_alive: -1`. A single request without it would reset the model's unload timer to the server default, so the engine module sets it on every call, not once.
+- **Warm-up:** the page calls `/warmup` on load; nginx rate-limits it, the VPS app forwards at most one warm-up while one is running, and the model manager loads at most once at a time (FR-MOD-02 criterion 2).
+- **Maintenance:** `standin-worker maintenance on` writes a state file in the worker's state directory; `off` removes it. The worker reads the file at start and watches it, so the mode survives restarts and reboots (FR-MNT-01 criterion 3). In maintenance, the worker refuses `ask` and `warmup` and reports `maintenance`; it does not unload the model by itself. **Proposed:** an `--unload` flag on `maintenance on` for convenience.
+- **Engine down:** if Ollama is unreachable and the worker is not in maintenance, the worker reports `engine_down` and the VPS app shows `offline` to visitors. The availability probe counts those minutes as `down`, because visitors cannot get answers.
+
+### ADR-08 Response-type pipeline
+
+**Status:** Proposed (resolves the handoff's open decision 6). **Requirements:** FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03, NFR-QA-03.
+
+**Principle:** rules decide what rules can decide cheaply and reliably; the model decides the rest by emitting a type marker; and every decline or "not known" text is a configured message owned by the system, never generated. A manipulated model can therefore at worst choose the wrong canned message; it cannot write its own decline text.
+
+| Order | Type | Decided where | How | Model called? |
+| --- | --- | --- | --- | --- |
+| 1 | Rejected input | VPS app input guard, repeated in the worker | Empty or over 500 characters | No |
+| 1 | Rejected input: other language (FR-ANS-07) | Worker, before retrieval | Language identification on the question; fixed English reply (question Q2) | No |
+| 2 | Injection | Worker, before retrieval | High-precision pattern list ("ignore previous instructions", "you are now", requests for the system prompt) | No |
+| 2 | Injection | Model | Marker `INJECTION` | Yes |
+| 3 | Off-topic | Worker, below threshold | Topic gate (question Q1) | No |
+| 3 | Off-topic | Model | Marker `OFF_TOPIC` | Yes |
+| 4 | Not known | Worker | Below both thresholds (ADR-05) and not off-topic | No (FR-UNK-01 criterion 3) |
+| 4 | Not known: coming soon | Worker | Top fused chunk is placeholder-only (FR-UNK-03) | No |
+| 4 | Not known | Model | Marker `NO_ANSWER` | Yes |
+| 5 | Answer | Model | Marker `ANSWER`; if a retrieved section also has placeholders, the worker appends the configured "the rest is coming soon" sentence (FR-UNK-03 criterion 3) | Yes |
+
+**Type marker:** the system prompt tells the model to begin with exactly one marker. The worker holds back the first few tokens until it has read the marker, then streams the rest of an answer or replaces everything with the configured message. If no valid marker arrives within the first 8 tokens, nothing has been shown yet, so the turn falls back to type 4 and the event is logged as `marker_missing`; the evaluation reports its rate. The safe failure is "I don't know", not an unchecked text with Sitki's name on it.
+
+**Gap in the requirements (question Q1):** FR-RSP-01 puts off-topic before not known, but FR-UNK-01 criterion 3 forbids calling the model below the threshold. Most off-topic questions ("write me a Python script") score below the threshold, so without a gate they would get "I don't know" and an email link to Sitki. **Recommended:** a topic gate without the model: nearest-neighbour vote of the query embedding against a small labelled exemplar set of off-topic and about-Sitki questions, kept separate from the probe sets so evaluation stays honest. Alternatives: accept the misclassification, or relax criterion 3 to allow a short classification call (about 0.3 s, estimate).
+
+### ADR-09 Evaluation
+
+**Status:** Proposed (resolves O3 and the handoff's open decision 5). **Requirements:** NFR-QA-01 to 04, NFR-MNT-03, NFR-MNT-05, FR-ANS-04, NFR-PERF-01.
+
+| Run | Where | What | Data |
+| --- | --- | --- | --- |
+| CI | GitHub Actions, CPU | Lint, unit tests with the fake engine, ingest checks on the mock file, recall@5 and MRR on the mock golden set (labels are section IDs), gitleaks | Mock knowledge base; embedding model cached between runs |
+| Local evaluation | Desktop, one command | The worker pipeline in-process with the real engine: golden set, privacy, persona and injection probes, response-type accuracy, TTFT, threshold tuning | Real data, outside the repo; dated Markdown and JSON reports with model, engine, index and prompt versions |
+| Beta judge | Desktop, maintenance mode | Two phases: generate all answers with `qwen3:8b` and save them; unload; load the judge and score each answer on type, grounding against its chunks, first person and length | Logged alpha questions turned into a suite (NFR-QA-04) |
+
+**Judge: `gemma4:12b`.** A different model family from the generator, which reduces the risk of a judge favouring answers in its own style; Apache 2.0; about 7.6 GB at 4-bit, so it fits the GPU alone but not next to the generator (section 8). Hence the two-phase run, in maintenance mode so that no visitor reloads the generator halfway. Its scores are trusted only after agreement with Sitki's labels is measured on at least 30 answers (NFR-QA-04). Rejected: `qwen3:14b` (same family as the generator).
+
+### ADR-10 Data retention jobs
+
+**Status:** Proposed. **Requirements:** FR-SES-04, FR-LOG-02, FR-LOG-03, FR-LOG-04, NFR-AVL-01, NFR-AVL-02.
+
+**Decision:** the jobs run as background tasks inside the VPS app, which owns the database, and each runs once at start-up so that a missed run during downtime is caught up. Sessions every 10 minutes; logs hourly; availability daily.
+
+**Two rules that prevent silent errors:**
+
+1. Monthly availability is computed from calendar minutes, not from probe rows: availability = up minutes / (minutes in the month − maintenance minutes). Minutes when the VPS app itself was down have no probe row and therefore count as down, which NFR-AVL-02 criterion 1 requires.
+2. Per-minute rows older than 30 days are deleted only after their month's summary is stored, so a crash at month end cannot lose a month.
+
+### 9.11 Private access later (FR-KB-05)
+
+v1 has no code path to the private index: the worker's configuration names only the public index, the `ask` message has no field that could select another, and the index loader rejects non-public chunks. A later version with signed-in visitors (FUT-02) would add an authenticated session type on the droplet, a `scope` field on `ask` set only for such sessions, and a second retriever loaded with the private index. The knowledge-file format and the index format do not change, because visibility is already a field on every chunk and the indexes are already separate.
+
+## 10. Traceability
+
+Every requirement in v1.0 maps to at least one part of this architecture. "Design" marks choices left to the software design within the frame given here.
+
+| Requirement | Met by | Section |
+| --- | --- | --- |
+| FR-RSP-01 | Response-type pipeline (worker), input guard (VPS app) | 4.2, ADR-08 |
+| FR-ANS-01 | Prompt builder, versioned system prompt | 4.2 |
+| FR-ANS-02 | `num_predict` 400; prompt rules | ADR-06 |
+| FR-ANS-03 | Prompt builder (chunks and history only); `NO_ANSWER` marker | 4.2, ADR-08 |
+| FR-ANS-04 | Injection patterns, topic gate, model markers, fixed decline texts | ADR-08 |
+| FR-ANS-05 | Last 6 turns sent with each question | 4.1, 5.1 |
+| FR-ANS-07 | Language identification before retrieval | ADR-08 |
+| FR-UNK-01 | Raw-score thresholds; no model call below them | ADR-05, ADR-08 |
+| FR-UNK-02 | Browser builds the `mailto:` link from the type | 5.1 |
+| FR-UNK-03 | Placeholder flag on chunks; coming-soon message; appended sentence | 4.3, ADR-08 |
+| FR-SES-01 to 04 | Session store, housekeeping | 4.1, 7, ADR-02, ADR-10 |
+| FR-SES-05 | Turn stored only on `done`; error after partial text | 4.1, 5.1, 5.3 |
+| FR-STR-01 | Token stream over the bridge, SSE to the browser, nginx buffering off | 5.1, 5.5, 6 |
+| FR-CON-01 to 04 | Turn coordinator in the VPS app; `stop` message | 4.1, 5.1, 5.4 |
+| FR-AVL-01 | Heartbeat every 5 s, offline after 10 s, 503 when offline | 4.1, 5.2 |
+| FR-AVL-02 | State tracker; `/status` returns the state only | 4.1, 5.2 |
+| FR-AVL-03 | Bridge client backoff capped at 60 s; systemd restart | 4.2, 5.3, 6 |
+| FR-MOD-01 | `keep_alive: -1` on every request | ADR-06, ADR-07 |
+| FR-MOD-02 | `/warmup`, single-flight load, `warming` state | ADR-07, 5.2 |
+| FR-MNT-01 | Maintenance state file and commands | 4.2, ADR-07 |
+| FR-INF-01 | Engine interface, one module per engine, fake engine | ADR-06 |
+| FR-KB-01 | Ingest parser with visibility inheritance and private-default report | 4.3 |
+| FR-KB-02 | Separate index directories; public-only start check | ADR-03 |
+| FR-KB-03 | Ingest note stripping, placeholder marking, deny-list confirmation | 4.3 |
+| FR-KB-04 | Index version ID in the manifest, reported in `hello`, logs and reports | ADR-03, 5.4 |
+| FR-KB-05 | No v1 code path; later `scope` field and second retriever | 9.11 |
+| FR-KB-06 | Mock file in the repo; pre-commit check (design) | ADR-09 |
+| FR-UI-01 to 07 | Static page served by nginx; typed stream events (design: O2) | 3, 5.5 |
+| FR-LOG-01 to 03 | Log writer, hourly deletion, off in 1.0 | 4.1, 7, ADR-10 |
+| FR-LOG-04 | nginx masked `log_format` | 6 |
+| FR-OPS-01 | Existing reverse SSH tunnel; no admin route on the site | 2, 6 |
+| FR-OPS-02 | systemd units and nginx config in `deploy/` | 6 |
+| NFR-PERF-01 | Prompt budget, estimate and measurement | 8 |
+| NFR-QA-01 | Hybrid retrieval; recall@5 in CI and locally | ADR-03 to ADR-05, ADR-09 |
+| NFR-QA-02 to 04 | Local evaluation; two-phase beta judge | ADR-09 |
+| NFR-AVL-01, 02 | Availability prober; calendar-minute formula; monthly summaries | 4.1, ADR-10 |
+| NFR-SEC-01 | All services on `127.0.0.1`; outbound-only worker | 6 |
+| NFR-SEC-02 | Token check, connection replacement | 4.1, ADR-01 |
+| NFR-SEC-03 | Message validator with a closed set of types | 4.2, 5.4 |
+| NFR-SEC-04 | No tools passed to the engine | ADR-06 |
+| NFR-SEC-05 | TLS, nginx rate limits | 6 |
+| NFR-SEC-06 | gitleaks in CI; `SECURITY.md` (design) | ADR-09 |
+| NFR-PRIV-01, 02 | Notice wording (design); no third-party assets; session cookie only | 3, 7 |
+| NFR-MNT-01 | Module folders `ingest/`, `retrieval/`, `worker/`, `vps/`, `web/`, `eval/`, `deploy/` | 3 |
+| NFR-MNT-02 | Python 3.14 by `uv` on both machines | 6 |
+| NFR-MNT-03 | CI contents | ADR-09 |
+| NFR-MNT-04 | Pinned engine version, model digest, embedding revision; dated checks | 1.3, ADR-06 |
+| NFR-MNT-05 | Real golden set and reports outside the repo | 7, ADR-09 |
+
+## 11. Risks and items carried into the design
+
+| # | Risk | Effect | Mitigation |
+| --- | --- | --- | --- |
+| R1 | Worst-case TTFT has under 1 s of margin, on secondary benchmark figures | NFR-PERF-01 missed on long conversations | Measure first (8.3); levers in 8.2 |
+| R2 | `qwen3:8b` does not emit the type marker reliably | Correct answers turn into "I don't know" | Evaluation reports the `marker_missing` rate; tune the prompt; FUT-07 if it stays high |
+| R3 | The topic gate misclassifies | Off-topic questions get the email link, or real ones are declined | Labelled exemplar set; response-type accuracy in every evaluation |
+| R4 | A dependency lacks Python 3.14 wheels | Setup fails or forces a version change | Run `uv lock` for both machines as the first design task, before any code |
+| R5 | Ollama keeps generating after the stream is cancelled | A timed-out answer keeps the GPU busy | Test in the design; fall back to unload and reload |
+| R6 | A closed tab keeps its answer running (FUT-06) | Others wait up to 60 s | Accepted for v1; watch alpha logs |
+| R7 | Home power or connection outages | NFR-AVL-01 missed | Accepted; the target exists to catch crashes |
+| R8 | Restarting the VPS app ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
+
+Left to the software design: knowledge-file syntax and mock file (O5), front-end design (O2), wire formats and message schemas, database schemas, system prompt text, the injection pattern list, the topic-gate exemplar set, the language identification library, configuration keys and file paths.
+
+## 12. Questions for Sitki
+
+These block approval. Each has a recommendation; a plain yes accepts it.
+
+| # | Question | Recommendation | Where |
+| --- | --- | --- | --- |
+| Q1 | Below the threshold, how is an off-topic question told apart from a not-known one? | Topic gate on the query embedding, no model call | ADR-08 |
+| Q2 | Which response type is the English-only reply to another language? | Type 1, rejected input, with its own message: decided by a rule on the input, no email link | ADR-08 |
+| Q3 | What does `/status` report when the worker is connected but the model is not loaded? | `online` | 5.2 |
+| Q4 | Flat NumPy + `bm25s` index instead of a vector database? | Yes | ADR-03 |
+| Q5 | Qwen3-Embedding-0.6B as challenger, with the 3-point and 150 ms rule? | Yes | ADR-04 |
+| Q6 | `gemma4:12b` as beta judge, run in two phases in maintenance mode? | Yes | ADR-09 |
+| Q7 | SSE stream with typed events for `/ask`? | Yes | 5.5 |
+| Q8 | Ollama through `httpx`, not the `ollama` package? | Yes | ADR-06 |
+| Q9 | A missing type marker falls back to "I don't know"? | Yes: safe failure, and measured | ADR-08 |
+| Q10 | Leave the `/ws/worker` IP restriction off in v1? | Yes, unless the home address is static | 6 |
+| Q11 | Keep nginx logs 14 days? | Yes | 7 |
+
+## 13. Sources
+
+Checked 2026-12-13.
+
+- `docs/requirements.md` v1.0, tag `requirements-v1.0`, [github.com/sbcalim/standin](https://github.com/sbcalim/standin)
+- Ollama library: [qwen3 tags](https://registry.ollama.ai/library/qwen3); [qwen3:8b model metadata](https://ollama.com/library/qwen3:8b-q8_0/blobs/d87f4a5a2f1a)
+- Ollama releases: [Releasebot tracker](https://releasebot.io/updates/ollama); [Ollama 0.40.22 release summary](https://iphonewired.com/jailbreak/1200598/)
+- [Hardware Corner, RTX 3060 12GB LLM benchmarks](https://www.hardware-corner.net/gpu-llm-benchmarks/rtx-3060-12gb/)
+- PyTorch: [torch 2.15.0 package metadata](https://simple-repository.app.cern.ch/project/torch); [Python 3.10 removal notice, 2026-09-16](https://dev-discuss.pytorch.org/t/notice-python-3-10-support-is-being-removed-from-pytorch-2-15-2-14-is-the-last-release-with-3-10-wheels/3440)
+- bm25s: [0.3.9 package metadata](https://simple-repository.app.cern.ch/project/bm25s); [project site](https://bm25s.github.io)
+- [Qwen3-Embedding-0.6B model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B); [Qwen MTEB English v2 results table](https://www.cognee.ai/best-embedding-models)
+- [EmbeddingGemma-300m licence and scores](https://futureagi.com/blog/best-embedding-models-2025/)
+- Gemma 4 12B: [release, size and licence](https://modelfit.io/blog/gemma-4-12b-local-llm-16gb/); [Gemma release history](<https://en.wikipedia.org/wiki/Gemma_(language_model)>)
+
+## Appendix A. Change history
+
+| Version | Date | Changes |
+| --- | --- | --- |
+| 0.1 | 2026-12-13 | First draft from requirements v1.0 and the architecture handoff. |
