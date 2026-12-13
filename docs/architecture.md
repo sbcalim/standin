@@ -2,12 +2,12 @@
 
 ## 1. Introduction
 
-This draft (v0.1) proposes how standin is built to meet requirements v1.0. Its main new choices are a flat in-memory index (NumPy for dense search, `bm25s` for keyword search) instead of a vector database, a response-type pipeline that keeps every decline message out of the model's hands, and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
+This draft (v0.2) proposes how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
 
 |  |  |
 | --- | --- |
 | Document | `docs/architecture.md` |
-| Version | 0.1 |
+| Version | 0.2 |
 | Date | 2026-12-13 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
 | Status | Draft for review; not approved |
@@ -45,7 +45,10 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 | Ollama | Latest release v0.40.22, published 2026-12-11 | Release trackers (section 13) | Secondary sources; confirm on the GitHub releases page before approval |
 | `qwen3:8b` | 5.2 GB download, 40K context window, 36 layers, Apache 2.0; library entry last updated about 10 months ago | Ollama library | Primary |
 | PyTorch | 2.15 ships wheels for Python 3.11 to 3.15, including 3.14 | Package index metadata, PyTorch notice of 2026-09-16 | Good |
-| `bm25s` | 0.3.9, released 2026-05-13, MIT, built on NumPy and SciPy | Package index mirror | Good; check for a newer release when pinning |
+| Qdrant server | Latest release v1.20.3, published 2026-12-01 | Qdrant changelog | Primary |
+| `qdrant-client` | 1.18.0 declares Python 3.14 support; latest release 1.20.0, published 2026-10-22 | Package metadata | Good; check 3.14 support of the pinned release |
+| Qdrant fusion | RRF with configurable k and weights needs v1.17 or later; default k = 2; the RRF paper's 60 is k = 61 in Qdrant's formula | Qdrant documentation | Primary |
+| Qdrant access control | Read-only API key since v1.7; per-collection tokens (JWT, JSON Web Token) since v1.9 | Qdrant documentation | Primary |
 | Qwen3-Embedding-0.6B | 0.6B parameters, 1024 dimensions, 32K tokens, Apache 2.0, query-side instruction | Hugging Face model card | Primary |
 | `gemma4:12b` | About 7.6 GB at 4-bit in Ollama, Apache 2.0, released 2026-06-03 | Several 2026 guides | Secondary; check the Ollama library entry when pinning |
 | RTX 3060 prefill | Qwen3 8B Q4\_K: about 1,697 tokens/s at 4K context, 1,119 tokens/s at 16K (llama.cpp) | Hardware Corner benchmark | Secondary; section 8 asks Sitki to measure |
@@ -78,13 +81,13 @@ flowchart LR
 | C3 | One RTX 3060 12 GB | One generation at a time; the model and the judge cannot both be resident (ADR-09) |
 | C4 | Droplet with 1 vCPU, 1 GB RAM | The droplet holds no model and no index; it relays, queues and stores sessions |
 | A1 | Usually 1 visitor, at most 2 | A single in-memory queue in one process is enough (ADR-01) |
-| A3 | A few hundred chunks | Brute-force search beats any index structure (ADR-03) |
+| A3 | A few hundred chunks | Qdrant is more than the size needs; it is chosen for learning value and Project 2, and says so (ADR-03) |
 | NFR-SEC-01 | No inbound path to the desktop | The desktop opens the bridge; the droplet never calls the desktop |
 | NFR-SEC-03 | A compromised droplet must not control the desktop | The worker accepts only a closed set of message types and can only retrieve and generate |
 
 ## 3. Containers
 
-Nine containers on two machines. The droplet side owns everything with state (sessions, queue, logs, availability); the desktop side is stateless between requests (FR-SES-03) and owns everything that needs the GPU or the knowledge base.
+Eight containers on two machines. The droplet side owns everything with state about visitors (sessions, queue, logs, availability); the desktop side is stateless between requests (FR-SES-03) and owns everything that needs the GPU or the knowledge base.
 
 ```mermaid
 flowchart TB
@@ -96,8 +99,7 @@ flowchart TB
   end
   subgraph DESKTOP[Home desktop, Kubuntu 26.04]
     W[Worker<br/>bridge client, response-type pipeline,<br/>retrieval, prompt, model manager]
-    X[(Public index<br/>files on disk)]
-    P[(Private index<br/>files on disk, unused in v1)]
+    Q[(Qdrant<br/>127.0.0.1:6333<br/>public and private collections)]
     E[Inference engine<br/>Ollama, 127.0.0.1:11434]
     I[Ingest CLI<br/>run by hand]
     K[(Knowledge file, deny list,<br/>real golden set<br/>outside the repo)]
@@ -106,11 +108,10 @@ flowchart TB
   N -- HTTP --> A
   A --> S
   W -- WSS /ws/worker --> N
-  W -- reads at start --> X
+  W -- read-only token,<br/>public collection only --> Q
   W -- HTTP, stream --> E
   I -- reads --> K
-  I -- writes --> X
-  I -- writes --> P
+  I -- admin key,<br/>writes both collections --> Q
 ```
 
 | Container | Runs as | Responsibility | Key requirements |
@@ -120,12 +121,11 @@ flowchart TB
 | VPS app | `standin-vps.service`, one uvicorn process | Sessions, queue, timeouts, availability state, worker link, logs, housekeeping | FR-SES, FR-CON, FR-AVL, FR-LOG, NFR-AVL-02 |
 | SQLite | File on the droplet, WAL mode | Session history, alpha and beta logs, availability data | FR-SES-03, FR-LOG-01, NFR-AVL-02 |
 | Worker | `standin-worker.service` on the desktop | Validate messages, decide the response type, retrieve, build the prompt, stream generation, manage the model | FR-RSP-01, FR-ANS, FR-UNK, FR-INF-01, FR-MNT-01, NFR-SEC-03 |
-| Public index | Directory of files per build | Chunks, dense vectors, BM25 data, manifest with version ID | FR-KB-02, FR-KB-04 |
-| Private index | Same format, separate directory | Built for FR-KB-05; no v1 code path loads it | FR-KB-02, FR-KB-05 |
+| Qdrant | `qdrant.service` on the desktop | Public and private collections per build, aliases for the current build, dense and BM25 search, snapshots, per-collection access tokens | FR-KB-02, FR-KB-04, FR-KB-05, NFR-QA-01 |
 | Inference engine | `ollama.service` | Load, keep, unload the model; stream tokens | FR-INF-01, FR-MOD-01 |
-| Ingest CLI | `uv run` command, by hand | Build both indexes from the knowledge file with all checks | FR-KB-01 to 04 |
+| Ingest CLI | `uv run` command, by hand | Build both collections from the knowledge file with all checks | FR-KB-01 to 04 |
 
-Retrieval and the embedding model are libraries inside the worker process, not separate services: an extra hop would add latency and an extra failure point for no gain at this size. The `retrieval/` package is shared by the worker, ingest and `eval/` (NFR-MNT-01).
+The embedding model is a library inside the worker and ingest processes, not a service: an extra hop would add latency for no gain. The `retrieval/` package is the only code that talks to Qdrant, and it is shared by the worker, ingest and `eval/` (NFR-MNT-01).
 
 ## 4. Components
 
@@ -165,9 +165,9 @@ flowchart LR
 flowchart LR
   BC[Bridge client<br/>dial out, backoff to 60 s] --> MV[Message validator<br/>closed set of types,<br/>size limits]
   MV --> RH[Request handler]
-  RH --> RT[Response-type pipeline]
-  RT --> RET[Retriever<br/>query embedder, dense,<br/>BM25, RRF]
-  RET --> IX[(Public index)]
+  RH --> RT[Response-type pipeline<br/>rules, topic gate,<br/>thresholds, marker]
+  RT --> RET[Retriever<br/>query embedder,<br/>Qdrant client]
+  RET --> QD[(Qdrant<br/>public alias)]
   RT --> PB[Prompt builder<br/>versioned system prompt]
   PB --> EI[Engine interface]
   EI --> OE[Ollama engine]
@@ -176,24 +176,24 @@ flowchart LR
   MM --> EI
   MS[Maintenance switch<br/>file on disk] --> RH
   MS --> MM
-  IL[Index loader<br/>public-only check,<br/>version ID] --> IX
+  CC[Collection check<br/>public-only, model match,<br/>build ID] --> QD
 ```
 
 | Component | Does | Requirements |
 | --- | --- | --- |
-| Bridge client | Opens `wss://ask.sbcalim.com/ws/worker` with the bearer token, reconnects with exponential backoff capped at 60 s, sends a hello with state, engine, model and index version | FR-AVL-03, NFR-SEC-02, FR-KB-04 |
-| Message validator | Accepts only `ask`, `warmup` and `ping`; checks structure and size; drops and logs anything else | NFR-SEC-03 |
-| Response-type pipeline | Decides the response type in the order of FR-RSP-01 (ADR-08) | FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03 |
-| Retriever | Embeds the query on CPU, runs dense and BM25 search, fuses with RRF, returns top 5 with scores and section IDs | NFR-QA-01, ADR-03 to ADR-05 |
+| Bridge client | Opens `wss://ask.sbcalim.com/ws/worker` with the bearer token, reconnects with exponential backoff capped at 60 s, sends a hello with state, engine, model and index build ID | FR-AVL-03, NFR-SEC-02, FR-KB-04 |
+| Message validator | Accepts only `ask`, `warmup`, `stop` and `ping`; checks structure and size; drops and logs anything else | NFR-SEC-03 |
+| Response-type pipeline | Decides the response type in the order of FR-RSP-01, including the topic gate below the threshold (ADR-08) | FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03 |
+| Retriever | Embeds the query on CPU and sends one batch request to Qdrant: fused hybrid results plus the raw dense and BM25 best scores; returns top 5 with scores and section IDs | NFR-QA-01, ADR-03, ADR-05 |
 | Prompt builder | Builds system prompt, history and chunks; the system prompt file is versioned and its version goes into logs | FR-ANS-01 to 03, FR-ANS-05 |
 | Engine interface | The only path to the engine; Ollama and fake implementations | FR-INF-01, ADR-06 |
 | Model manager | Warm-up on request, at most one load at a time, no warm-up in maintenance | FR-MOD-01, FR-MOD-02 |
 | Maintenance switch | `standin-worker maintenance on` and `off` write and remove a state file; the worker reads it at start and on change | FR-MNT-01 |
-| Index loader | Loads the public index at start and refuses to start if any chunk is not `public` | FR-KB-02 |
+| Collection check | At start, reads every point of the public alias and refuses to start if any is not `public`, or if the build's embedding model differs from the configured one | FR-KB-02 |
 
 ### 4.3 Ingest
 
-A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → write the public and private index directories with a manifest → print the sections that became private by default (FR-KB-01 criterion 4).
+A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → create new public and private collections for this build and upload the points → run the collection check → move the aliases to the new build and take a snapshot → print the sections that became private by default (FR-KB-01 criterion 4). If any step fails, the aliases stay on the previous build.
 
 ## 5. Runtime views
 
@@ -281,7 +281,7 @@ All messages are JSON over one WebSocket, each with a request ID where it applie
 | Droplet → worker | `warmup` | Load the model if not loaded and not in maintenance |
 | Droplet → worker | `stop` | Stop the generation for a request ID (timeout) |
 | Droplet → worker | `ping` | Application-level liveness check for the availability probe |
-| Worker → droplet | `hello` | State, engine, model, index version and prompt version after connecting |
+| Worker → droplet | `hello` | State, engine, model, index build ID and prompt version after connecting |
 | Worker → droplet | `state` | `ready`, `cold`, `loading`, `maintenance` or `engine_down` |
 | Worker → droplet | `token` | One piece of streamed answer text |
 | Worker → droplet | `done` | Response type, chunk IDs and scores, timings, versions |
@@ -296,7 +296,7 @@ All messages are JSON over one WebSocket, each with a request ID where it applie
 
 ## 6. Deployment view
 
-Every standin process listens on `127.0.0.1`; the droplet exposes only 22, 80 and 443, and the desktop exposes nothing (NFR-SEC-01). Paths and unit names below are Proposed; the design document fixes them.
+Every standin process listens on `127.0.0.1`, Qdrant included; the droplet exposes only 22, 80 and 443, and the desktop exposes nothing (NFR-SEC-01). Paths and unit names below are Proposed; the design document fixes them.
 
 ```mermaid
 flowchart LR
@@ -311,6 +311,7 @@ flowchart LR
   end
   subgraph HOME[Home desktop, no inbound ports for standin]
     WK[standin-worker.service]
+    QS[qdrant.service<br/>127.0.0.1:6333 REST<br/>127.0.0.1:6334 gRPC]
     OL[ollama.service<br/>127.0.0.1:11434]
     TUN[Existing reverse SSH tunnel<br/>-R 2222]
   end
@@ -318,18 +319,19 @@ flowchart LR
   NG --> VPS
   VPS --> DBF
   WK -- outbound WSS --> NG
+  WK --> QS
   WK --> OL
   TUN -- outbound SSH --> SSHD
 ```
 
 | Item | Droplet | Desktop |
 | --- | --- | --- |
-| Services | nginx (existing), `standin-vps.service`, certificate renewal timer | `ollama.service`, `standin-worker.service` (After and Wants `ollama.service`), existing tunnel service |
+| Services | nginx (existing), `standin-vps.service`, certificate renewal timer | `qdrant.service` (official release binary), `ollama.service`, `standin-worker.service` (After and Wants both), existing tunnel service |
 | Restart policy | `Restart=on-failure`, enabled at boot (FR-OPS-02) | Same; the worker restarts if it crashes (FR-AVL-03) |
 | Python | 3.14 installed by `uv`, not the system 3.12 (NFR-MNT-02) | 3.14 installed by `uv` |
-| Secrets | `/etc/standin/vps.env`, mode 600: worker token | `~/.config/standin/worker.env`, mode 600: same token |
-| State on disk | SQLite database | Index directories, maintenance state file, real knowledge file, deny list, real golden set |
-| Config in the repo | `deploy/nginx/ask.sbcalim.com.conf`, `deploy/systemd/*.service` | `deploy/systemd/*.service` |
+| Secrets | `/etc/standin/vps.env`, mode 600: worker token | `~/.config/standin/worker.env`, mode 600: bridge token and Qdrant read-only token; `~/.config/standin/ingest.env`, mode 600: Qdrant admin key; Qdrant's own config holds the admin key and token signing setting |
+| State on disk | SQLite database | Qdrant storage and snapshots, maintenance state file, real knowledge file, deny list, real golden set |
+| Config in the repo | `deploy/nginx/ask.sbcalim.com.conf`, `deploy/systemd/*.service` | `deploy/systemd/*.service`, `deploy/qdrant/config.yaml` (no secrets) |
 
 nginx specifics:
 
@@ -348,7 +350,8 @@ nginx specifics:
 | Monthly availability summaries | SQLite, droplet | Indefinitely | Never | NFR-AVL-02 |
 | nginx logs | Droplet | **Proposed:** 14 days by logrotate | logrotate | FR-LOG-04 |
 | Worker journal | Desktop | journald default | journald | FR-SES-03 |
-| Indexes, knowledge file, deny list, real golden set | Desktop only | Until replaced | Sitki | FR-KB-02, FR-KB-03, NFR-MNT-05 |
+| Qdrant collections and snapshots | Desktop only | **Proposed:** current and previous build | Ingest, after a successful alias switch | FR-KB-02, FR-KB-04 |
+| Knowledge file, deny list, real golden set | Desktop only | Until replaced | Sitki | FR-KB-03, NFR-MNT-05 |
 
 Two rules keep the promises in the data notice true:
 
@@ -374,7 +377,7 @@ The estimate is about 2.0 s for a typical prompt and about 4.1 s for the worst c
 
 | Step | Typical | Worst case | Basis |
 | --- | --- | --- | --- |
-| Retrieval (query embedding on CPU, dense, BM25, RRF) | ≈ 0.1 s | ≈ 0.2 s | Estimate; depends on the embedding model (ADR-04) |
+| Retrieval (query embedding on CPU, one Qdrant batch request on localhost) | ≈ 0.1 s | ≈ 0.2 s | Estimate; depends on the embedding model (ADR-04) |
 | Prefill | 1.8 s at ≈ 1,700 tokens/s | 3.8 s at ≈ 1,500 tokens/s | Hardware Corner: 1,697 tokens/s at 4K, 1,119 at 16K |
 | Type-marker hold-back (2 to 4 tokens) | ≈ 0.1 s | ≈ 0.1 s | About 40 tokens/s generation |
 | Bridge and nginx | < 0.1 s | < 0.1 s | Estimate |
@@ -397,18 +400,18 @@ Claude can write the script for this, as a file Sitki reviews and runs.
 
 ## 9. Architecture decisions
 
-Ten ADRs. Three are fully Decided; the rest record Decided parts and add Proposed details that need Sitki's answer.
+Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed details that need Sitki's answer.
 
 | ADR | Decision | Status |
 | --- | --- | --- |
 | 01 | Chat bridge: outbound WebSocket with bearer token | Decided |
 | 02 | Session store: SQLite on the droplet | Decided |
-| 03 | Vector store: flat NumPy matrix + `bm25s`, versioned index directories | Proposed |
+| 03 | Vector store: Qdrant server on the desktop | Qdrant decided; layout and access proposed |
 | 04 | Embedding: `bge-base-en-v1.5` default; Qwen3-Embedding-0.6B as challenger | Default decided; challenger and rule proposed |
-| 05 | Keyword search: BM25 fused by RRF, k = 60; threshold on raw scores | Fusion decided; threshold rule proposed |
+| 05 | Keyword search: BM25 fused by RRF, k = 60; threshold on raw scores | Fusion decided; mechanics and threshold rule proposed |
 | 06 | Engine interface; Ollama; `qwen3:8b` | Decided; interface details proposed |
 | 07 | Model residency, warm-up, maintenance | Decided; details proposed |
-| 08 | Response-type pipeline | Proposed |
+| 08 | Response-type pipeline | Topic gate decided; rest proposed |
 | 09 | Evaluation; `gemma4:12b` as beta judge, two-phase | Proposed |
 | 10 | Data retention jobs | Proposed |
 
@@ -438,33 +441,37 @@ Ten ADRs. Three are fully Decided; the rest record Decided parts and add Propose
 
 **Consequences:** one writer, so no locking problems. Backups are not required: sessions expire in 30 minutes and logs in 7 days; only the monthly availability summaries have lasting value.
 
-### ADR-03 Vector store: flat in-memory index
+### ADR-03 Vector store: Qdrant server
 
-**Status:** Proposed (resolves O4, vector store). **Requirements:** FR-KB-02, FR-KB-04, FR-KB-05, NFR-MNT-02, NFR-MNT-03, A3.
+**Status:** Qdrant decided by Sitki on 2026-12-13 (resolves O4, vector store); collection layout, access control and deployment Proposed. **Requirements:** FR-KB-02, FR-KB-04, FR-KB-05, NFR-QA-01, NFR-SEC-01, NFR-MNT-02, NFR-MNT-03, FUT-01, G1, G3.
 
-**Context:** a few hundred chunks (A3). At 500 chunks × 768 dimensions in float32, the whole dense index is about 1.5 MB, and a brute-force dot product over it takes well under a millisecond (estimate). The store must keep public and private data apart, support the public-only start check and a version ID, run in CI without services, and later allow a switch to a new index without downtime (FUT-01).
+**Context:** the corpus is a few hundred chunks (A3). A flat in-memory search (NumPy plus a BM25 library) would be fast enough, so a vector database is more than standin needs. Qdrant is chosen anyway, because the project's first goal is learning by building (G1), and its features map onto real requirements here and in Project 2 (G3): separate collections, access control, hybrid search, zero-downtime index switches. This ADR records both facts, so a reader sees the extra infrastructure was a deliberate choice.
 
-**Decision:** no vector database. Each ingest build writes a directory per visibility level:
+**Decision:**
 
-- `chunks.jsonl`: chunk ID, section ID, heading path, text, visibility, placeholder flag.
-- `dense.npy`: L2-normalised float32 vectors, one row per chunk.
-- the saved `bm25s` index.
-- `manifest.json`: index version ID (content hash plus timestamp), visibility, embedding model ID and revision, chunker version, counts.
+- **Server, not local mode:** Qdrant v1.20.x runs on the desktop as `qdrant.service`, from the official release binary, listening only on `127.0.0.1` (REST 6333, gRPC 6334). The client's local mode is meant for development and prototyping, and would not exercise API keys, snapshots or server-side BM25.
+- **Client:** `qdrant-client`, async API, used only inside `retrieval/`.
+- **Collections:** one per visibility level and build, `standin_public_<build>` and `standin_private_<build>`. Aliases `standin_public` and `standin_private` point to the current build; moving an alias is how FUT-01 will later switch indexes without downtime.
+- **Points:** a named dense vector `dense` (768 dimensions, cosine, from the ADR-04 embedding model), the BM25 representation computed by Qdrant (ADR-05), and a payload with chunk ID, section ID, heading path, text, visibility, placeholder flag, build ID and embedding model ID.
+- **Access control:** Qdrant runs with an admin API key and per-collection tokens enabled (`jwt_rbac`). Only ingest holds the admin key. The worker holds a read-only token scoped to the public collection, so Qdrant itself stops the public service from reading private data (FR-KB-02 criterion 3, FR-KB-05).
+- **Build ID:** content hash plus timestamp, in the collection name and every payload, reported in `hello`, logs and reports (FR-KB-04).
+- **Snapshots:** ingest takes one after each successful build; with the previous build kept, that is also the rollback path.
+- **Telemetry:** Qdrant's anonymous usage reporting is switched off (Proposed; the config key is confirmed in the design).
 
-The worker loads the public directory into memory at start: dense search is a matrix-vector product in NumPy; keyword search uses `bm25s`. A `current` pointer per visibility level names the active build, which makes FUT-01 a pointer swap later.
+**Learning items, each written up in `docs/` (Proposed):** moving aliases for a zero-downtime switch; negative tests showing the worker's token cannot read the private collection; exact versus approximate (HNSW, the graph index Qdrant uses for large collections) search compared on the golden set; dense versus BM25 versus hybrid; a snapshot restore drill.
 
 **Options considered:**
 
 | Option | Verdict | Why |
 | --- | --- | --- |
-| Flat NumPy + `bm25s` | **Recommended** | Smallest dependency set, no service, trivially testable, fast enough by three orders of magnitude at this size |
-| Qdrant in local mode | Rejected for v1 | Strong hybrid search, but adds a storage engine and client for capabilities this corpus does not need. The right pick if Project 2 needs an ANN index at scale |
-| SQLite with sqlite-vec + FTS5 | Fallback | Attractive single file, but needs SQLite extension loading in the `uv`-managed Python 3.14 build, which is not verified, and FTS5's tokenizer differs from the evaluated BM25 |
-| LanceDB | Rejected | A columnar engine for large tables; nothing here needs it |
+| Qdrant server | **Chosen** | Hybrid search, fusion, aliases, snapshots and per-collection access in one service; directly reusable for Project 2 |
+| Flat NumPy + `bm25s` | Rejected by Sitki, 2026-12-13 | Fast enough for the size, but teaches nothing about running a vector store |
+| SQLite with sqlite-vec + FTS5 | Rejected | Single file, but needs SQLite extension loading in the `uv`-managed Python 3.14 build (not verified) and offers no access control or aliases |
+| LanceDB | Rejected | An embedded columnar engine; less operational learning than a server, and no per-collection access control |
 
-**Honest trade-off:** "Qdrant" reads better on a CV than "NumPy". The counter is that choosing not to add infrastructure, and stating the trigger for adding it, is exactly the judgement an FDE interview probes. **Revisit when** the corpus passes about 20,000 chunks or retrieval exceeds 50 ms.
+**Costs, stated plainly:** a third service on the desktop to run, upgrade and secure; a localhost network hop on every retrieval (about a millisecond, estimate); Qdrant upgrades must go one minor version at a time; and anyone running the retrieval tests needs Qdrant running, from its Docker image or binary. NFR-MNT-02 still holds: no GPU is needed.
 
-**Consequences:** the worker refuses to start if the manifest's embedding model differs from the configured one, or if any chunk is not `public` (FR-KB-02). Changing the embedding model means a full re-index, which takes seconds at this size.
+**Consequences:** the worker refuses to start if the collection check fails (section 4.2). Changing the embedding model means a new build of both collections, which takes seconds at this size. CI runs Qdrant as a service container pinned to the same version (ADR-09).
 
 ### ADR-04 Embedding model and bake-off
 
@@ -480,11 +487,13 @@ The worker loads the public directory into memory at start: dense search is a ma
 
 ### ADR-05 Keyword search, fusion and threshold
 
-**Status:** fusion Decided; candidate counts and threshold rule Proposed. **Requirements:** NFR-QA-01, FR-UNK-01.
+**Status:** BM25 with RRF fusion at the paper's k = 60 Decided; Qdrant mechanics and threshold rule Proposed. **Requirements:** NFR-QA-01, FR-UNK-01.
 
-**Decision:** dense search and BM25 each return their top 20; RRF with k = 60 fuses them; the top 5 fused chunks go to the prompt.
+**Decision:** one Qdrant Query API request with two prefetches, dense and BM25, each returning its top 20; Qdrant fuses them with RRF and returns the top 5. Qdrant's RRF formula is offset by one and defaults to k = 2, so the configuration sets **k = 61**, which equals the agreed k = 60 in the paper's formula. Parameterised RRF needs Qdrant 1.17 or later.
 
-**Proposed threshold rule:** RRF scores depend only on ranks, so they carry no information about how relevant the best match is, and cannot be thresholded. The "not known" decision therefore uses the raw scores: a question passes if the best dense cosine score reaches the dense threshold, or the best BM25 score reaches the BM25 threshold. The BM25 path keeps questions about proper nouns (employers, products) from being declined when the dense score is low. Both thresholds are configuration values tuned on the labelled in-scope and out-of-scope set (FR-UNK-01 criterion 1).
+**BM25 in Qdrant:** Qdrant computes BM25 server-side, either from a full-text index on the chunk text or as a sparse vector with the IDF modifier. Qdrant's documentation now recommends the full-text index; the design phase tries both on the mock golden set and records the choice. Either way, Qdrant's tokenizer replaces the BM25 library assumed in the handoff, so its results are judged on the golden set, not assumed.
+
+**Proposed threshold rule:** RRF scores depend only on ranks, so they carry no information about how relevant the best match is, and cannot be thresholded. The same batch request therefore also runs a dense-only and a BM25-only query, which return raw scores. A question passes if the best dense cosine score reaches the dense threshold, or the best BM25 score reaches the BM25 threshold. The BM25 path keeps questions about proper nouns (employers, products) from being declined when the dense score is low. Both thresholds are configuration values tuned on the labelled in-scope and out-of-scope set (FR-UNK-01 criterion 1). Retrieval stays one round trip.
 
 ### ADR-06 Inference engine interface, engine and model
 
@@ -518,7 +527,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 ### ADR-08 Response-type pipeline
 
-**Status:** Proposed (resolves the handoff's open decision 6). **Requirements:** FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03, NFR-QA-03.
+**Status:** topic gate decided by Sitki on 2026-12-13; the rest Proposed (resolves the handoff's open decision 6). **Requirements:** FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03, NFR-QA-03.
 
 **Principle:** rules decide what rules can decide cheaply and reliably; the model decides the rest by emitting a type marker; and every decline or "not known" text is a configured message owned by the system, never generated. A manipulated model can therefore at worst choose the wrong canned message; it cannot write its own decline text.
 
@@ -528,7 +537,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 | 1 | Rejected input: other language (FR-ANS-07) | Worker, before retrieval | Language identification on the question; fixed English reply (question Q2) | No |
 | 2 | Injection | Worker, before retrieval | High-precision pattern list ("ignore previous instructions", "you are now", requests for the system prompt) | No |
 | 2 | Injection | Model | Marker `INJECTION` | Yes |
-| 3 | Off-topic | Worker, below threshold | Topic gate (question Q1) | No |
+| 3 | Off-topic | Worker, below threshold | Topic gate (see below) | No |
 | 3 | Off-topic | Model | Marker `OFF_TOPIC` | Yes |
 | 4 | Not known | Worker | Below both thresholds (ADR-05) and not off-topic | No (FR-UNK-01 criterion 3) |
 | 4 | Not known: coming soon | Worker | Top fused chunk is placeholder-only (FR-UNK-03) | No |
@@ -537,7 +546,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 **Type marker:** the system prompt tells the model to begin with exactly one marker. The worker holds back the first few tokens until it has read the marker, then streams the rest of an answer or replaces everything with the configured message. If no valid marker arrives within the first 8 tokens, nothing has been shown yet, so the turn falls back to type 4 and the event is logged as `marker_missing`; the evaluation reports its rate. The safe failure is "I don't know", not an unchecked text with Sitki's name on it.
 
-**Gap in the requirements (question Q1):** FR-RSP-01 puts off-topic before not known, but FR-UNK-01 criterion 3 forbids calling the model below the threshold. Most off-topic questions ("write me a Python script") score below the threshold, so without a gate they would get "I don't know" and an email link to Sitki. **Recommended:** a topic gate without the model: nearest-neighbour vote of the query embedding against a small labelled exemplar set of off-topic and about-Sitki questions, kept separate from the probe sets so evaluation stays honest. Alternatives: accept the misclassification, or relax criterion 3 to allow a short classification call (about 0.3 s, estimate).
+**Topic gate (decided 2026-12-13):** FR-RSP-01 puts off-topic before not known, but FR-UNK-01 criterion 3 forbids calling the model below the threshold, and most off-topic questions ("write me a Python script") score below it. Without a gate they would get "I don't know" and an email link to Sitki. Below the threshold, the worker therefore classifies the question without the model: a nearest-neighbour vote of the query embedding against a small labelled exemplar set of off-topic and about-Sitki questions. Off-topic gives type 3; anything else gives type 4. The exemplar set is kept separate from the probe sets, so the evaluation of the gate stays honest; its size and location are fixed in the design.
 
 ### ADR-09 Evaluation
 
@@ -545,8 +554,8 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 | Run | Where | What | Data |
 | --- | --- | --- | --- |
-| CI | GitHub Actions, CPU | Lint, unit tests with the fake engine, ingest checks on the mock file, recall@5 and MRR on the mock golden set (labels are section IDs), gitleaks | Mock knowledge base; embedding model cached between runs |
-| Local evaluation | Desktop, one command | The worker pipeline in-process with the real engine: golden set, privacy, persona and injection probes, response-type accuracy, TTFT, threshold tuning | Real data, outside the repo; dated Markdown and JSON reports with model, engine, index and prompt versions |
+| CI | GitHub Actions, CPU, Qdrant as a service container at the pinned version | Lint, unit tests with the fake engine, ingest checks on the mock file, recall@5 and MRR on the mock golden set (labels are section IDs), gitleaks | Mock knowledge base; embedding model cached between runs |
+| Local evaluation | Desktop, one command | The worker pipeline in-process with the real engine and Qdrant: golden set, privacy, persona and injection probes, response-type accuracy including the topic gate, TTFT, threshold tuning, exact versus approximate search | Real data, outside the repo; dated Markdown and JSON reports with model, engine, index and prompt versions |
 | Beta judge | Desktop, maintenance mode | Two phases: generate all answers with `qwen3:8b` and save them; unload; load the judge and score each answer on type, grounding against its chunks, first person and length | Logged alpha questions turned into a suite (NFR-QA-04) |
 
 **Judge: `gemma4:12b`.** A different model family from the generator, which reduces the risk of a judge favouring answers in its own style; Apache 2.0; about 7.6 GB at 4-bit, so it fits the GPU alone but not next to the generator (section 8). Hence the two-phase run, in maintenance mode so that no visitor reloads the generator halfway. Its scores are trusted only after agreement with Sitki's labels is measured on at least 30 answers (NFR-QA-04). Rejected: `qwen3:14b` (same family as the generator).
@@ -564,7 +573,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 ### 9.11 Private access later (FR-KB-05)
 
-v1 has no code path to the private index: the worker's configuration names only the public index, the `ask` message has no field that could select another, and the index loader rejects non-public chunks. A later version with signed-in visitors (FUT-02) would add an authenticated session type on the droplet, a `scope` field on `ask` set only for such sessions, and a second retriever loaded with the private index. The knowledge-file format and the index format do not change, because visibility is already a field on every chunk and the indexes are already separate.
+v1 has no code path to private data: the worker's Qdrant token is scoped to the public collection, the `ask` message has no field that could select another, and the collection check rejects non-public points. A later version with signed-in visitors (FUT-02) would add an authenticated session type on the droplet, a `scope` field on `ask` set only for such sessions, and a second, separately scoped Qdrant token that can read the private alias. The knowledge-file format and the collection layout do not change, because visibility is already a field on every point and the collections are already separate.
 
 ## 10. Traceability
 
@@ -572,7 +581,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 
 | Requirement | Met by | Section |
 | --- | --- | --- |
-| FR-RSP-01 | Response-type pipeline (worker), input guard (VPS app) | 4.2, ADR-08 |
+| FR-RSP-01 | Response-type pipeline with topic gate (worker), input guard (VPS app) | 4.2, ADR-08 |
 | FR-ANS-01 | Prompt builder, versioned system prompt | 4.2 |
 | FR-ANS-02 | `num_predict` 400; prompt rules | ADR-06 |
 | FR-ANS-03 | Prompt builder (chunks and history only); `NO_ANSWER` marker | 4.2, ADR-08 |
@@ -594,10 +603,10 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-MNT-01 | Maintenance state file and commands | 4.2, ADR-07 |
 | FR-INF-01 | Engine interface, one module per engine, fake engine | ADR-06 |
 | FR-KB-01 | Ingest parser with visibility inheritance and private-default report | 4.3 |
-| FR-KB-02 | Separate index directories; public-only start check | ADR-03 |
+| FR-KB-02 | Separate Qdrant collections; worker token scoped to the public collection; collection check at start | ADR-03 |
 | FR-KB-03 | Ingest note stripping, placeholder marking, deny-list confirmation | 4.3 |
-| FR-KB-04 | Index version ID in the manifest, reported in `hello`, logs and reports | ADR-03, 5.4 |
-| FR-KB-05 | No v1 code path; later `scope` field and second retriever | 9.11 |
+| FR-KB-04 | Build ID in collection names and payloads, reported in `hello`, logs and reports | ADR-03, 5.4 |
+| FR-KB-05 | Collection-scoped token, no v1 code path; later `scope` field and second retriever | 9.11 |
 | FR-KB-06 | Mock file in the repo; pre-commit check (design) | ADR-09 |
 | FR-UI-01 to 07 | Static page served by nginx; typed stream events (design: O2) | 3, 5.5 |
 | FR-LOG-01 to 03 | Log writer, hourly deletion, off in 1.0 | 4.1, 7, ADR-10 |
@@ -605,7 +614,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-OPS-01 | Existing reverse SSH tunnel; no admin route on the site | 2, 6 |
 | FR-OPS-02 | systemd units and nginx config in `deploy/` | 6 |
 | NFR-PERF-01 | Prompt budget, estimate and measurement | 8 |
-| NFR-QA-01 | Hybrid retrieval; recall@5 in CI and locally | ADR-03 to ADR-05, ADR-09 |
+| NFR-QA-01 | Hybrid retrieval in Qdrant; recall@5 in CI and locally | ADR-03 to ADR-05, ADR-09 |
 | NFR-QA-02 to 04 | Local evaluation; two-phase beta judge | ADR-09 |
 | NFR-AVL-01, 02 | Availability prober; calendar-minute formula; monthly summaries | 4.1, ADR-10 |
 | NFR-SEC-01 | All services on `127.0.0.1`; outbound-only worker | 6 |
@@ -633,19 +642,20 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | R6 | A closed tab keeps its answer running (FUT-06) | Others wait up to 60 s | Accepted for v1; watch alpha logs |
 | R7 | Home power or connection outages | NFR-AVL-01 missed | Accepted; the target exists to catch crashes |
 | R8 | Restarting the VPS app ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
+| R9 | A collection-scoped token may not cover the alias that points to that collection | The worker cannot read through `standin_public`, or the scope is wider than intended | Negative and positive access tests in the design spike, before any worker code |
+| R10 | Qdrant's BM25 tokenizer handles names, versions or punctuation differently than expected | Proper-noun questions fall below the threshold | Golden set includes proper-noun questions; compare full-text index and sparse-vector BM25 |
+| R11 | Qdrant is down while the worker runs | Questions fail | Worker reports itself unavailable, as for Ollama in ADR-07: visitors see offline and the probe counts down; systemd restarts Qdrant |
 
 Left to the software design: knowledge-file syntax and mock file (O5), front-end design (O2), wire formats and message schemas, database schemas, system prompt text, the injection pattern list, the topic-gate exemplar set, the language identification library, configuration keys and file paths.
 
 ## 12. Questions for Sitki
 
-These block approval. Each has a recommendation; a plain yes accepts it.
+These block approval. Each has a recommendation; a plain yes accepts it. Q1 (topic gate) and Q4 (vector store) were answered by Sitki on 2026-12-13 and are now in ADR-08 and ADR-03.
 
 | # | Question | Recommendation | Where |
 | --- | --- | --- | --- |
-| Q1 | Below the threshold, how is an off-topic question told apart from a not-known one? | Topic gate on the query embedding, no model call | ADR-08 |
 | Q2 | Which response type is the English-only reply to another language? | Type 1, rejected input, with its own message: decided by a rule on the input, no email link | ADR-08 |
 | Q3 | What does `/status` report when the worker is connected but the model is not loaded? | `online` | 5.2 |
-| Q4 | Flat NumPy + `bm25s` index instead of a vector database? | Yes | ADR-03 |
 | Q5 | Qwen3-Embedding-0.6B as challenger, with the 3-point and 150 ms rule? | Yes | ADR-04 |
 | Q6 | `gemma4:12b` as beta judge, run in two phases in maintenance mode? | Yes | ADR-09 |
 | Q7 | SSE stream with typed events for `/ask`? | Yes | 5.5 |
@@ -653,6 +663,8 @@ These block approval. Each has a recommendation; a plain yes accepts it.
 | Q9 | A missing type marker falls back to "I don't know"? | Yes: safe failure, and measured | ADR-08 |
 | Q10 | Leave the `/ws/worker` IP restriction off in v1? | Yes, unless the home address is static | 6 |
 | Q11 | Keep nginx logs 14 days? | Yes | 7 |
+| Q12 | Qdrant as a native systemd service from the release binary, rather than in Docker? | Yes: same pattern as the other services, one less runtime on the desktop | ADR-03, 6 |
+| Q13 | Keep the current and previous build of each collection, deleting older ones? | Yes | 7 |
 
 ## 13. Sources
 
@@ -663,7 +675,8 @@ Checked 2026-12-13.
 - Ollama releases: [Releasebot tracker](https://releasebot.io/updates/ollama); [Ollama 0.40.22 release summary](https://iphonewired.com/jailbreak/1200598/)
 - [Hardware Corner, RTX 3060 12GB LLM benchmarks](https://www.hardware-corner.net/gpu-llm-benchmarks/rtx-3060-12gb/)
 - PyTorch: [torch 2.15.0 package metadata](https://simple-repository.app.cern.ch/project/torch); [Python 3.10 removal notice, 2026-09-16](https://dev-discuss.pytorch.org/t/notice-python-3-10-support-is-being-removed-from-pytorch-2-15-2-14-is-the-last-release-with-3-10-wheels/3440)
-- bm25s: [0.3.9 package metadata](https://simple-repository.app.cern.ch/project/bm25s); [project site](https://bm25s.github.io)
+- Qdrant: [changelog](https://qdrant.tech/changelog/); [hybrid and multi-stage queries](https://qdrant.tech/documentation/search/hybrid-queries/); [how to tune hybrid search (RRF k)](https://qdrant.tech/documentation/search-tuning/how-to-tune-hybrid-search/); [full-text search and BM25](https://qdrant.tech/documentation/search/text-search/full-text-search/index.md); [server-side BM25 inference](https://qdrant.tech/documentation/inference/inference-bm25/); [security and access control](https://qdrant.tech/documentation/security); [upgrade path note](https://www.anygen.io/showcase/qdrant-github/index.html)
+- qdrant-client: [1.18.0 package metadata](https://simple-repository.app.cern.ch/project/qdrant-client); [1.20.0 release record](https://www.ox.security/ox-radar/pypi/qdrant-client/); [README, local mode](https://raw.githubusercontent.com/qdrant/qdrant-client/master/README.md)
 - [Qwen3-Embedding-0.6B model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B); [Qwen MTEB English v2 results table](https://www.cognee.ai/best-embedding-models)
 - [EmbeddingGemma-300m licence and scores](https://futureagi.com/blog/best-embedding-models-2025/)
 - Gemma 4 12B: [release, size and licence](https://modelfit.io/blog/gemma-4-12b-local-llm-16gb/); [Gemma release history](<https://en.wikipedia.org/wiki/Gemma_(language_model)>)
@@ -672,4 +685,5 @@ Checked 2026-12-13.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 0.2 | 2026-12-13 | Sitki's first review. Vector store changed from a flat in-memory index to Qdrant server, chosen partly for learning value (ADR-03, ADR-05, sections 3, 4, 6, 7, 9.11, 11). Topic gate below the threshold accepted (ADR-08). Embedding model and ADR-04 unchanged. New questions Q12 and Q13. |
 | 0.1 | 2026-12-13 | First draft from requirements v1.0 and the architecture handoff. |
