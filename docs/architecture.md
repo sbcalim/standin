@@ -2,12 +2,12 @@
 
 ## 1. Introduction
 
-This draft (v0.2) proposes how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
+This draft (v0.3) proposes how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
 
 |  |  |
 | --- | --- |
 | Document | `docs/architecture.md` |
-| Version | 0.2 |
+| Version | 0.3 |
 | Date | 2026-12-13 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
 | Status | Draft for review; not approved |
@@ -108,7 +108,7 @@ flowchart TB
   N -- HTTP --> A
   A --> S
   W -- WSS /ws/worker --> N
-  W -- read-only token,<br/>public collection only --> Q
+  W -- read-only token,<br/>public alias only --> Q
   W -- HTTP, stream --> E
   I -- reads --> K
   I -- admin key,<br/>writes both collections --> Q
@@ -184,7 +184,7 @@ flowchart LR
 | Bridge client | Opens `wss://ask.sbcalim.com/ws/worker` with the bearer token, reconnects with exponential backoff capped at 60 s, sends a hello with state, engine, model and index build ID | FR-AVL-03, NFR-SEC-02, FR-KB-04 |
 | Message validator | Accepts only `ask`, `warmup`, `stop` and `ping`; checks structure and size; drops and logs anything else | NFR-SEC-03 |
 | Response-type pipeline | Decides the response type in the order of FR-RSP-01, including the topic gate below the threshold (ADR-08) | FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03 |
-| Retriever | Embeds the query on CPU and sends one batch request to Qdrant: fused hybrid results plus the raw dense and BM25 best scores; returns top 5 with scores and section IDs | NFR-QA-01, ADR-03, ADR-05 |
+| Retriever | Embeds the query on CPU and sends one batch request to Qdrant through the `standin_public` alias, filtered to `visibility = public`: fused hybrid results plus the raw dense and BM25 best scores; returns top 5 with scores and section IDs | NFR-QA-01, ADR-03, ADR-05 |
 | Prompt builder | Builds system prompt, history and chunks; the system prompt file is versioned and its version goes into logs | FR-ANS-01 to 03, FR-ANS-05 |
 | Engine interface | The only path to the engine; Ollama and fake implementations | FR-INF-01, ADR-06 |
 | Model manager | Warm-up on request, at most one load at a time, no warm-up in maintenance | FR-MOD-01, FR-MOD-02 |
@@ -193,7 +193,7 @@ flowchart LR
 
 ### 4.3 Ingest
 
-A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → create new public and private collections for this build and upload the points → run the collection check → move the aliases to the new build and take a snapshot → print the sections that became private by default (FR-KB-01 criterion 4). If any step fails, the aliases stay on the previous build.
+A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → create new public and private collections for this build and upload the points → run the collection check → move the aliases to the new build, run the alias guards (ADR-03) and take a snapshot → print the sections that became private by default (FR-KB-01 criterion 4). If any step fails, the aliases stay on the previous build.
 
 ## 5. Runtime views
 
@@ -453,10 +453,25 @@ Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed
 - **Client:** `qdrant-client`, async API, used only inside `retrieval/`.
 - **Collections:** one per visibility level and build, `standin_public_<build>` and `standin_private_<build>`. Aliases `standin_public` and `standin_private` point to the current build; moving an alias is how FUT-01 will later switch indexes without downtime.
 - **Points:** a named dense vector `dense` (768 dimensions, cosine, from the ADR-04 embedding model), the BM25 representation computed by Qdrant (ADR-05), and a payload with chunk ID, section ID, heading path, text, visibility, placeholder flag, build ID and embedding model ID.
-- **Access control:** Qdrant runs with an admin API key and per-collection tokens enabled (`jwt_rbac`). Only ingest holds the admin key. The worker holds a read-only token scoped to the public collection, so Qdrant itself stops the public service from reading private data (FR-KB-02 criterion 3, FR-KB-05).
+- **Access control:** Qdrant runs with an admin API key and per-collection tokens enabled (`jwt_rbac`). Only ingest holds the admin key. The worker holds a read-only token scoped to the alias name `standin_public`, so it cannot write, and cannot read any other collection or alias (FR-KB-02 criterion 3, FR-KB-05). The guards below cover the one case Qdrant does not: the public alias itself pointing at a private collection.
 - **Build ID:** content hash plus timestamp, in the collection name and every payload, reported in `hello`, logs and reports (FR-KB-04).
 - **Snapshots:** ingest takes one after each successful build; with the previous build kept, that is also the rollback path.
 - **Telemetry:** Qdrant's anonymous usage reporting is switched off (Proposed; the config key is confirmed in the design).
+
+**Token scope through aliases (tested 2026-12-13 on Qdrant 1.20.3):** Qdrant checks a token against the name in the request, not against the collection an alias points to. Qdrant's documentation does not state this, so the test script stays in the repo as a regression test and is rerun after every Qdrant upgrade.
+
+- A token scoped to `standin_public` reads through the alias, follows it to each new build without a new token, and is refused on the real collection names.
+- A token scoped to a real collection name is refused through the alias.
+- Every token was refused on the private collection, the private alias and all writes. Collection listings showed each token only its own collections.
+- When `standin_public` was pointed at a private collection, the alias-scoped token could read it (HTTP 200).
+
+**Alias guards (decided 2026-12-13):** the worker cannot move an alias, because that needs the admin key, so the remaining risk is a bug in ingest.
+
+1. Ingest refuses to point `standin_public` at any collection not named `standin_public_<build>`, and reads the alias back after the swap.
+2. After each swap, ingest queries with the worker's token and checks that every returned point has visibility `public`. If not, it moves the alias back and fails the build.
+3. The retriever adds a payload filter `visibility = public` to every query, so even a mispointed alias returns nothing private.
+
+**Rejected:** tokens scoped to real build names, one token listing the current and previous build. It is structurally safer, but ingest would have to mint and deploy a new worker token for every build, and the worker would no longer use the alias.
 
 **Learning items, each written up in `docs/` (Proposed):** moving aliases for a zero-downtime switch; negative tests showing the worker's token cannot read the private collection; exact versus approximate (HNSW, the graph index Qdrant uses for large collections) search compared on the golden set; dense versus BM25 versus hybrid; a snapshot restore drill.
 
@@ -573,7 +588,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 ### 9.11 Private access later (FR-KB-05)
 
-v1 has no code path to private data: the worker's Qdrant token is scoped to the public collection, the `ask` message has no field that could select another, and the collection check rejects non-public points. A later version with signed-in visitors (FUT-02) would add an authenticated session type on the droplet, a `scope` field on `ask` set only for such sessions, and a second, separately scoped Qdrant token that can read the private alias. The knowledge-file format and the collection layout do not change, because visibility is already a field on every point and the collections are already separate.
+v1 has no code path to private data: the worker's Qdrant token is scoped to the public alias, every query filters on public visibility, the `ask` message has no field that could select another, and the collection check rejects non-public points. A later version with signed-in visitors (FUT-02) would add an authenticated session type on the droplet, a `scope` field on `ask` set only for such sessions, and a second, separately scoped Qdrant token that can read the private alias. The knowledge-file format and the collection layout do not change, because visibility is already a field on every point and the collections are already separate.
 
 ## 10. Traceability
 
@@ -603,10 +618,10 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-MNT-01 | Maintenance state file and commands | 4.2, ADR-07 |
 | FR-INF-01 | Engine interface, one module per engine, fake engine | ADR-06 |
 | FR-KB-01 | Ingest parser with visibility inheritance and private-default report | 4.3 |
-| FR-KB-02 | Separate Qdrant collections; worker token scoped to the public collection; collection check at start | ADR-03 |
+| FR-KB-02 | Separate Qdrant collections; worker token scoped to the public alias; visibility filter on every query; alias guards in ingest; collection check at start | ADR-03 |
 | FR-KB-03 | Ingest note stripping, placeholder marking, deny-list confirmation | 4.3 |
 | FR-KB-04 | Build ID in collection names and payloads, reported in `hello`, logs and reports | ADR-03, 5.4 |
-| FR-KB-05 | Collection-scoped token, no v1 code path; later `scope` field and second retriever | 9.11 |
+| FR-KB-05 | Alias-scoped token with visibility filter, no v1 code path; later `scope` field and second retriever | 9.11 |
 | FR-KB-06 | Mock file in the repo; pre-commit check (design) | ADR-09 |
 | FR-UI-01 to 07 | Static page served by nginx; typed stream events (design: O2) | 3, 5.5 |
 | FR-LOG-01 to 03 | Log writer, hourly deletion, off in 1.0 | 4.1, 7, ADR-10 |
@@ -642,7 +657,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | R6 | A closed tab keeps its answer running (FUT-06) | Others wait up to 60 s | Accepted for v1; watch alpha logs |
 | R7 | Home power or connection outages | NFR-AVL-01 missed | Accepted; the target exists to catch crashes |
 | R8 | Restarting the VPS app ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
-| R9 | A collection-scoped token may not cover the alias that points to that collection | The worker cannot read through `standin_public`, or the scope is wider than intended | Negative and positive access tests in the design spike, before any worker code |
+| R9 | Qdrant checks a token against the requested name, so an alias-scoped token follows the alias, even to a private collection (tested 2026-12-13, Qdrant 1.20.3) | If ingest points the public alias at a private collection, the public worker can read private points | The three alias guards in ADR-03; the test script is rerun after every Qdrant upgrade |
 | R10 | Qdrant's BM25 tokenizer handles names, versions or punctuation differently than expected | Proper-noun questions fall below the threshold | Golden set includes proper-noun questions; compare full-text index and sparse-vector BM25 |
 | R11 | Qdrant is down while the worker runs | Questions fail | Worker reports itself unavailable, as for Ollama in ADR-07: visitors see offline and the probe counts down; systemd restarts Qdrant |
 
@@ -681,9 +696,12 @@ Checked 2026-12-13.
 - [EmbeddingGemma-300m licence and scores](https://futureagi.com/blog/best-embedding-models-2025/)
 - Gemma 4 12B: [release, size and licence](https://modelfit.io/blog/gemma-4-12b-local-llm-16gb/); [Gemma release history](<https://en.wikipedia.org/wiki/Gemma_(language_model)>)
 
+Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.3 on 2026-12-13 with `qdrant_alias_token_test.sh` (Proposed home: `scripts/` in the repo). Qdrant's security page says only that per-collection access entries name a collection.
+
 ## Appendix A. Change history
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 0.3 | 2026-12-13 | Risk R9 tested on Qdrant 1.20.3: tokens are checked against the requested name. Worker token scoped to the public alias, three alias guards added, real-name tokens rejected (ADR-03). Retriever, ingest, 9.11, traceability, R9, R11 and sources updated. |
 | 0.2 | 2026-12-13 | Sitki's first review. Vector store changed from a flat in-memory index to Qdrant server, chosen partly for learning value (ADR-03, ADR-05, sections 3, 4, 6, 7, 9.11, 11). Topic gate below the threshold accepted (ADR-08). Embedding model and ADR-04 unchanged. New questions Q12 and Q13. |
 | 0.1 | 2026-12-13 | First draft from requirements v1.0 and the architecture handoff. |
