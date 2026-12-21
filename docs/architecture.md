@@ -1,16 +1,18 @@
-# standin: Architecture
+# standin — Architecture v1.0
+
+2026-12-21 · Sitki
 
 ## 1. Introduction
 
-This draft (v0.3) proposes how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
+This version (1.0) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
 
 |  |  |
 | --- | --- |
 | Document | `docs/architecture.md` |
-| Version | 0.3 |
-| Date | 2026-12-13 |
+| Version | 1.0 |
+| Date | 2026-12-21 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Draft for review; not approved |
+| Status | Approved by Sitki on 2026-12-21 |
 | Inputs | `docs/requirements.md` v1.0 (tag `requirements-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
 | Next documents | `docs/design/*.md` |
 
@@ -23,7 +25,7 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 ### 1.2 Conventions
 
 - **Decided:** agreed by Sitki before this document (requirements or handoff). Recorded here, not reopened.
-- **Proposed:** added by Claude in this draft. Each needs Sitki's yes or no. Section 12 lists the questions that block approval.
+- **Proposed:** added by Claude. Sitki approved this version on 2026-12-21, which accepted every item still marked Proposed. Section 12 records the answers to the review questions.
 - Diagrams use Mermaid. Container and component views follow the C4 model (Context, Containers, Components, Code), drawn as Mermaid flowcharts because GitHub renders those reliably.
 
 | Abbreviation | Meaning |
@@ -57,17 +59,17 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 
 ## 2. System context
 
-The browser only ever talks to the droplet; the desktop only ever dials out. Nothing on the internet can open a connection to the desktop for standin (NFR-SEC-01).
+The browser only ever talks to edge; the desktop only ever dials out. Nothing on the internet can open a connection to the desktop for standin (NFR-SEC-01).
 
 ```mermaid
 flowchart LR
   V[Website visitor] -- HTTPS --> D
   subgraph standin
-    D[Droplet<br/>ask.sbcalim.com<br/>site, sessions, queue]
+    D[edge<br/>ask.sbcalim.com<br/>site, sessions, queue]
     H[Home desktop<br/>retrieval, model]
     H -- outbound WSS,<br/>bearer token --> D
   end
-  O[Sitki] -- SSH via reverse tunnel:<br/>edit knowledge file, ingest,<br/>maintenance mode --> H
+  O[Sitki] -- edit knowledge file, ingest,<br/>maintenance mode --> H
   D -. mailto: link .-> E[Visitor's email client]
   E -- email --> O
   R[Repository reader] -- reads --> G[GitHub repo standin]
@@ -79,22 +81,22 @@ flowchart LR
 | --- | --- | --- |
 | C1 | No hosted LLM or embedding API | Generation, embedding and evaluation all run on the desktop |
 | C3 | One RTX 3060 12 GB | One generation at a time; the model and the judge cannot both be resident (ADR-09) |
-| C4 | Droplet with 1 vCPU, 1 GB RAM | The droplet holds no model and no index; it relays, queues and stores sessions |
+| C4 | edge, a DigitalOcean droplet with 1 vCPU and 2 GB RAM | edge holds no model and no index; it relays, queues and stores sessions |
 | A1 | Usually 1 visitor, at most 2 | A single in-memory queue in one process is enough (ADR-01) |
 | A3 | A few hundred chunks | Qdrant is more than the size needs; it is chosen for learning value and Project 2, and says so (ADR-03) |
-| NFR-SEC-01 | No inbound path to the desktop | The desktop opens the bridge; the droplet never calls the desktop |
-| NFR-SEC-03 | A compromised droplet must not control the desktop | The worker accepts only a closed set of message types and can only retrieve and generate |
+| NFR-SEC-01 | No inbound path to the desktop | The desktop opens the bridge; edge never calls the desktop |
+| NFR-SEC-03 | A compromised edge must not control the desktop | The worker accepts only a closed set of message types and can only retrieve and generate |
 
 ## 3. Containers
 
-Eight containers on two machines. The droplet side owns everything with state about visitors (sessions, queue, logs, availability); the desktop side is stateless between requests (FR-SES-03) and owns everything that needs the GPU or the knowledge base.
+Eight containers on two machines. The edge side owns everything with state about visitors (sessions, queue, logs, availability); the desktop side is stateless between requests (FR-SES-03) and owns everything that needs the GPU or the knowledge base.
 
 ```mermaid
 flowchart TB
   B[Browser<br/>static page + JS]
-  subgraph DROPLET[Droplet, Ubuntu 24.04]
+  subgraph EDGE[edge, Ubuntu 24.04]
     N[nginx<br/>TLS, static files, routes,<br/>rate limits, masked logs]
-    A[VPS app<br/>FastAPI + uvicorn, 1 process<br/>127.0.0.1:8000]
+    A[Gateway<br/>FastAPI + uvicorn, 1 process<br/>127.0.0.1:8000]
     S[(SQLite<br/>sessions, logs,<br/>availability)]
   end
   subgraph DESKTOP[Home desktop, Kubuntu 26.04]
@@ -117,9 +119,9 @@ flowchart TB
 | Container | Runs as | Responsibility | Key requirements |
 | --- | --- | --- | --- |
 | Browser page | Static HTML, CSS, JS served by nginx | AI label, data notice, input counter, plain-text rendering, state messages, warm-up call on load | FR-UI-01 to 07, FR-MOD-02 |
-| nginx | Existing system service | TLS, HTTP to HTTPS, static files, proxy to the VPS app with buffering off for answers, WebSocket upgrade, per-client rate limits, IP masking in logs | FR-STR-01, FR-LOG-04, NFR-SEC-05 |
-| VPS app | `standin-vps.service`, one uvicorn process | Sessions, queue, timeouts, availability state, worker link, logs, housekeeping | FR-SES, FR-CON, FR-AVL, FR-LOG, NFR-AVL-02 |
-| SQLite | File on the droplet, WAL mode | Session history, alpha and beta logs, availability data | FR-SES-03, FR-LOG-01, NFR-AVL-02 |
+| nginx | Existing system service | TLS, HTTP to HTTPS, static files, proxy to the gateway with buffering off for answers, WebSocket upgrade, per-client rate limits, IP masking in logs | FR-STR-01, FR-LOG-04, NFR-SEC-05 |
+| Gateway | `standin-gateway.service`, one uvicorn process | Sessions, queue, timeouts, availability state, worker link, logs, housekeeping | FR-SES, FR-CON, FR-AVL, FR-LOG, NFR-AVL-02 |
+| SQLite | File on edge, WAL mode | Session history, alpha and beta logs, availability data | FR-SES-03, FR-LOG-01, NFR-AVL-02 |
 | Worker | `standin-worker.service` on the desktop | Validate messages, decide the response type, retrieve, build the prompt, stream generation, manage the model | FR-RSP-01, FR-ANS, FR-UNK, FR-INF-01, FR-MNT-01, NFR-SEC-03 |
 | Qdrant | `qdrant.service` on the desktop | Public and private collections per build, aliases for the current build, dense and BM25 search, snapshots, per-collection access tokens | FR-KB-02, FR-KB-04, FR-KB-05, NFR-QA-01 |
 | Inference engine | `ollama.service` | Load, keep, unload the model; stream tokens | FR-INF-01, FR-MOD-01 |
@@ -129,7 +131,7 @@ The embedding model is a library inside the worker and ingest processes, not a s
 
 ## 4. Components
 
-### 4.1 VPS app
+### 4.1 Gateway
 
 ```mermaid
 flowchart LR
@@ -199,13 +201,13 @@ A one-shot pipeline: parse the knowledge file and resolve visibility by inherita
 
 ### 5.1 One question
 
-The VPS app owns the queue and the timers; the worker decides the response type and generates; only a turn that ends cleanly is stored.
+The gateway owns the queue and the timers; the worker decides the response type and generates; only a turn that ends cleanly is stored.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant B as Browser
-  participant A as VPS app
+  participant A as Gateway
   participant DB as SQLite
   participant W as Worker
   participant E as Inference engine
@@ -232,7 +234,7 @@ sequenceDiagram
     A->>DB: Store turn (only if done) and log row (alpha, beta)
     A-->>B: end {type}
   end
-  Note over A,W: 60 s generation limit and 120 s warm-up limit run in the VPS app;<br/>on expiry it sends stop to the worker and an error to the browser
+  Note over A,W: 60 s generation limit and 120 s warm-up limit run in the gateway.<br/>On expiry it sends stop to the worker and an error to the browser
 ```
 
 The browser builds the `mailto:` link itself from the question and the type (FR-UNK-02), so the server stores no address and sends no email.
@@ -255,7 +257,7 @@ stateDiagram-v2
   maintenance --> offline: no heartbeat for 10 s
 ```
 
-**Proposed (question Q3):** a connected worker whose model is not loaded reports `online`, because it accepts questions and a question starts the warm-up (FR-CON-04). The page's own warm-up call moves it to `warming` at once (FR-MOD-02). In `maintenance`, the page shows the offline message (FR-MNT-01).
+**Decided 2026-12-21 (Q3):** a connected worker whose model is not loaded reports `online`, because it accepts questions and a question starts the warm-up (FR-CON-04). The page's own warm-up call moves it to `warming` at once (FR-MOD-02). In `maintenance`, the page shows the offline message (FR-MNT-01).
 
 ### 5.3 Worker connection
 
@@ -269,7 +271,7 @@ stateDiagram-v2
   note right of Connected: backoff resets after a successful hello
 ```
 
-The VPS app keeps at most one worker connection: a newly authenticated connection replaces the old one (NFR-SEC-02 criterion 4). Pending requests on the old connection end with an interrupted-answer error (FR-SES-05).
+The gateway keeps at most one worker connection: a newly authenticated connection replaces the old one (NFR-SEC-02 criterion 4). Pending requests on the old connection end with an interrupted-answer error (FR-SES-05).
 
 ### 5.4 Bridge messages
 
@@ -277,59 +279,56 @@ All messages are JSON over one WebSocket, each with a request ID where it applie
 
 | Direction | Type | Purpose |
 | --- | --- | --- |
-| Droplet → worker | `ask` | Question and history for one turn |
-| Droplet → worker | `warmup` | Load the model if not loaded and not in maintenance |
-| Droplet → worker | `stop` | Stop the generation for a request ID (timeout) |
-| Droplet → worker | `ping` | Application-level liveness check for the availability probe |
-| Worker → droplet | `hello` | State, engine, model, index build ID and prompt version after connecting |
-| Worker → droplet | `state` | `ready`, `cold`, `loading`, `maintenance` or `engine_down` |
-| Worker → droplet | `token` | One piece of streamed answer text |
-| Worker → droplet | `done` | Response type, chunk IDs and scores, timings, versions |
-| Worker → droplet | `error` | Engine error or refusal; ends the turn |
-| Worker → droplet | `pong` | Reply to `ping` |
+| Gateway → worker | `ask` | Question and history for one turn |
+| Gateway → worker | `warmup` | Load the model if not loaded and not in maintenance |
+| Gateway → worker | `stop` | Stop the generation for a request ID (timeout) |
+| Gateway → worker | `ping` | Application-level liveness check for the availability probe |
+| Worker → gateway | `hello` | State, engine, model, index build ID and prompt version after connecting |
+| Worker → gateway | `state` | `ready`, `cold`, `loading`, `maintenance` or `engine_down` |
+| Worker → gateway | `token` | One piece of streamed answer text |
+| Worker → gateway | `done` | Response type, chunk IDs and scores, timings, versions |
+| Worker → gateway | `error` | Engine error or refusal; ends the turn |
+| Worker → gateway | `pong` | Reply to `ping` |
 
 `stop` is not in the handoff's list but is needed for FR-CON-03 (Proposed). The worker treats any other type, any oversized message and any malformed field as invalid: it drops the message and logs the event without its content (NFR-SEC-03).
 
 ### 5.5 Browser stream
 
-**Proposed:** `/ask` answers with an SSE stream read through `fetch`, with typed events: `queued`, `warming`, `token`, `end` (carries the response type) and `error`. Typed events let one stream carry the queue position, the warm-up indicator and the final type that FR-UI-06 needs, which a plain text stream cannot.
+**Decided 2026-12-21 (Q7):** `/ask` answers with an SSE stream read through `fetch`, with typed events: `queued`, `warming`, `token`, `end` (carries the response type) and `error`. Typed events let one stream carry the queue position, the warm-up indicator and the final type that FR-UI-06 needs, which a plain text stream cannot.
 
 ## 6. Deployment view
 
-Every standin process listens on `127.0.0.1`, Qdrant included; the droplet exposes only 22, 80 and 443, and the desktop exposes nothing (NFR-SEC-01). Paths and unit names below are Proposed; the design document fixes them.
+Every standin process listens on `127.0.0.1`, Qdrant included; edge exposes only 22, 80 and 443, and the desktop exposes nothing (NFR-SEC-01). Paths and unit names below are Proposed; the design document fixes them.
 
 ```mermaid
 flowchart LR
   subgraph INTERNET[Internet]
     BR[Visitor browser]
   end
-  subgraph DO[Droplet 167.99.222.254, ports 22, 80, 443 only]
+  subgraph DO[edge 167.99.222.254, ports 22, 80, 443 only]
     NG[nginx :443<br/>/ static files<br/>/ask, /warmup rate-limited<br/>/status<br/>/ws/worker upgrade]
-    VPS[standin-vps.service<br/>uvicorn 127.0.0.1:8000, 1 worker]
+    GW[standin-gateway.service<br/>uvicorn 127.0.0.1:8000, 1 worker]
     DBF[(/var/lib/standin/standin.db)]
-    SSHD[sshd :22<br/>tunnel user]
   end
   subgraph HOME[Home desktop, no inbound ports for standin]
     WK[standin-worker.service]
     QS[qdrant.service<br/>127.0.0.1:6333 REST<br/>127.0.0.1:6334 gRPC]
     OL[ollama.service<br/>127.0.0.1:11434]
-    TUN[Existing reverse SSH tunnel<br/>-R 2222]
   end
   BR -- HTTPS --> NG
-  NG --> VPS
-  VPS --> DBF
+  NG --> GW
+  GW --> DBF
   WK -- outbound WSS --> NG
   WK --> QS
   WK --> OL
-  TUN -- outbound SSH --> SSHD
 ```
 
-| Item | Droplet | Desktop |
+| Item | Edge | Desktop |
 | --- | --- | --- |
-| Services | nginx (existing), `standin-vps.service`, certificate renewal timer | `qdrant.service` (official release binary), `ollama.service`, `standin-worker.service` (After and Wants both), existing tunnel service |
+| Services | nginx (existing), `standin-gateway.service`, certificate renewal timer | `qdrant.service` (official release binary), `ollama.service`, `standin-worker.service` (After and Wants both) |
 | Restart policy | `Restart=on-failure`, enabled at boot (FR-OPS-02) | Same; the worker restarts if it crashes (FR-AVL-03) |
 | Python | 3.14 installed by `uv`, not the system 3.12 (NFR-MNT-02) | 3.14 installed by `uv` |
-| Secrets | `/etc/standin/vps.env`, mode 600: worker token | `~/.config/standin/worker.env`, mode 600: bridge token and Qdrant read-only token; `~/.config/standin/ingest.env`, mode 600: Qdrant admin key; Qdrant's own config holds the admin key and token signing setting |
+| Secrets | `/etc/standin/gateway.env`, mode 600: worker token | `~/.config/standin/worker.env`, mode 600: bridge token and Qdrant read-only token; `~/.config/standin/ingest.env`, mode 600: Qdrant admin key; Qdrant's own config holds the admin key and token signing setting |
 | State on disk | SQLite database | Qdrant storage and snapshots, maintenance state file, real knowledge file, deny list, real golden set |
 | Config in the repo | `deploy/nginx/ask.sbcalim.com.conf`, `deploy/systemd/*.service` | `deploy/systemd/*.service`, `deploy/qdrant/config.yaml` (no secrets) |
 
@@ -338,19 +337,19 @@ nginx specifics:
 - `/ask` has `proxy_buffering off` and a read timeout above the 60 s generation limit plus the 120 s warm-up limit, so nginx never cuts a valid answer (FR-STR-01).
 - `/ask` and `/warmup` share a `limit_req` zone keyed on the client address, 10 requests per minute, returning 429 (NFR-SEC-05).
 - A custom `log_format` writes a masked address built with `map` rules: IPv4 with the last octet zeroed, IPv6 with the first 48 bits kept (FR-LOG-04). The rate limiter still uses the real address in memory.
-- Restricting `/ws/worker` to the home address is optional (NFR-SEC-02 criterion 5). **Proposed: do not enable it in v1.** If the home address is dynamic, a change would take the site offline until the config is edited, and the token already protects the route.
+- Restricting `/ws/worker` to the home address is optional (NFR-SEC-02 criterion 5). **Decided 2026-12-21 (Q10): not enabled in v1.** If the home address is dynamic, a change would take the site offline until the config is edited, and the token already protects the route. Revisit this if the home address turns out to be static.
 
 ## 7. Data, privacy and retention
 
 | Data | Where | Kept | Deleted by | Requirements |
 | --- | --- | --- | --- | --- |
-| Session history (last 6 complete turns) | SQLite, droplet | Until 30 minutes inactive | Housekeeping, every 10 minutes | FR-SES-01 to 04 |
-| Turn logs (alpha, beta) | SQLite, droplet | 7 days | Housekeeping, hourly (requirement: at least daily) | FR-LOG-01, FR-LOG-02 |
-| Per-minute availability | SQLite, droplet | 30 days | Housekeeping, daily, only for months already summarised | NFR-AVL-02 |
-| Monthly availability summaries | SQLite, droplet | Indefinitely | Never | NFR-AVL-02 |
-| nginx logs | Droplet | **Proposed:** 14 days by logrotate | logrotate | FR-LOG-04 |
+| Session history (last 6 complete turns) | SQLite, edge | Until 30 minutes inactive | Housekeeping, every 10 minutes | FR-SES-01 to 04 |
+| Turn logs (alpha, beta) | SQLite, edge | 7 days | Housekeeping, hourly (requirement: at least daily) | FR-LOG-01, FR-LOG-02 |
+| Per-minute availability | SQLite, edge | 30 days | Housekeeping, daily, only for months already summarised | NFR-AVL-02 |
+| Monthly availability summaries | SQLite, edge | Indefinitely | Never | NFR-AVL-02 |
+| nginx logs | Edge | 14 days by logrotate | logrotate | FR-LOG-04 |
 | Worker journal | Desktop | journald default | journald | FR-SES-03 |
-| Qdrant collections and snapshots | Desktop only | **Proposed:** current and previous build | Ingest, after a successful alias switch | FR-KB-02, FR-KB-04 |
+| Qdrant collections and snapshots | Desktop only | current and previous build | Ingest, after a successful alias switch | FR-KB-02, FR-KB-04 |
 | Knowledge file, deny list, real golden set | Desktop only | Until replaced | Sitki | FR-KB-03, NFR-MNT-05 |
 
 Two rules keep the promises in the data notice true:
@@ -396,54 +395,54 @@ Sitki runs this once on the desktop, model warm, nothing else on the GPU:
 3. Record Ollama's `prompt_eval_count` and `prompt_eval_duration`, and the wall-clock time to the first streamed token.
 4. Report p50 and p95 for each size, the Ollama version and the model digest.
 
-Claude can write the script for this, as a file Sitki reviews and runs.
+The script is eval/ttft\_bench.py, written 2026-12-15.
 
 ## 9. Architecture decisions
 
-Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed details that need Sitki's answer.
+Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details still marked Proposed.
 
 | ADR | Decision | Status |
 | --- | --- | --- |
 | 01 | Chat bridge: outbound WebSocket with bearer token | Decided |
-| 02 | Session store: SQLite on the droplet | Decided |
-| 03 | Vector store: Qdrant server on the desktop | Qdrant decided; layout and access proposed |
-| 04 | Embedding: `bge-base-en-v1.5` default; Qwen3-Embedding-0.6B as challenger | Default decided; challenger and rule proposed |
+| 02 | Session store: SQLite on edge | Decided |
+| 03 | Vector store: Qdrant server on the desktop | Decided; collection layout proposed |
+| 04 | Embedding: `bge-base-en-v1.5` default; Qwen3-Embedding-0.6B as challenger | Decided; challenger and rule accepted (Q5) |
 | 05 | Keyword search: BM25 fused by RRF, k = 60; threshold on raw scores | Fusion decided; mechanics and threshold rule proposed |
-| 06 | Engine interface; Ollama; `qwen3:8b` | Decided; interface details proposed |
+| 06 | Engine interface; Ollama; `qwen3:8b` | Decided; httpx accepted (Q8); other interface details proposed |
 | 07 | Model residency, warm-up, maintenance | Decided; details proposed |
-| 08 | Response-type pipeline | Topic gate decided; rest proposed |
-| 09 | Evaluation; `gemma4:12b` as beta judge, two-phase | Proposed |
+| 08 | Response-type pipeline | Topic gate, Q2 and Q9 decided; rest proposed |
+| 09 | Evaluation; `gemma4:12b` as beta judge, two-phase | Judge accepted (Q6); rest proposed |
 | 10 | Data retention jobs | Proposed |
 
 ### ADR-01 Chat bridge: outbound WebSocket with bearer token
 
 **Status:** Decided. **Requirements:** NFR-SEC-01 to 03, FR-AVL-01, FR-AVL-03, FR-STR-01.
 
-**Decision:** the worker dials `wss://ask.sbcalim.com/ws/worker`, authenticates with a 256-bit bearer token and keeps the socket open. The droplet pushes questions down it; answers stream back up.
+**Decision:** the worker dials `wss://ask.sbcalim.com/ws/worker`, authenticates with a 256-bit bearer token and keeps the socket open. The gateway pushes questions down it; answers stream back up.
 
 **Reasons:**
 
-- No inbound path to the desktop. If the droplet is compromised, the attacker reaches only the worker's message protocol, not a TCP port on the desktop.
+- No inbound path to the desktop. If edge is compromised, the attacker reaches only the worker's message protocol, not a TCP port on the desktop.
 - The connection itself says whether the desktop is online, so offline detection needs no extra probe.
 - One full-duplex connection carries streaming, warm-up, stop and liveness.
 
-**Rejected:** a reverse SSH tunnel to a worker HTTP port (gives a compromised droplet a direct TCP path into a desktop service); Cloudflare Tunnel (third-party dependency, dropped on 2026-12-04); polling a queue on the droplet (adds latency to every token).
+**Rejected:** a reverse SSH tunnel to a worker HTTP port (gives a compromised edge a direct TCP path into a desktop service); Cloudflare Tunnel (third-party dependency, dropped on 2026-12-04); polling a queue on edge (adds latency to every token).
 
-**Consequences:** the VPS app must be exactly one process, because the socket and pending requests live in its memory. The worker must validate every message (NFR-SEC-03). Token rotation is manual: change both env files and restart both services.
+**Consequences:** the gateway must be exactly one process, because the socket and pending requests live in its memory. The worker must validate every message (NFR-SEC-03). Token rotation is manual: change both env files and restart both services.
 
-### ADR-02 Session store: SQLite on the droplet
+### ADR-02 Session store: SQLite on edge
 
 **Status:** Decided. **Requirements:** FR-SES-03, FR-LOG-01, NFR-AVL-02.
 
-**Decision:** one SQLite file in WAL mode, written only by the VPS app process. It holds sessions, logs and availability data.
+**Decision:** one SQLite file in WAL mode, written only by the gateway process. It holds sessions, logs and availability data.
 
-**Rejected:** Redis (another service on a 1 GB machine for data that fits in kilobytes); in-memory sessions (lost on restart, which FR-SES-03 forbids).
+**Rejected:** Redis (another service to run and secure, for data that fits in kilobytes); in-memory sessions (lost on restart, which FR-SES-03 forbids).
 
 **Consequences:** one writer, so no locking problems. Backups are not required: sessions expire in 30 minutes and logs in 7 days; only the monthly availability summaries have lasting value.
 
 ### ADR-03 Vector store: Qdrant server
 
-**Status:** Qdrant decided by Sitki on 2026-12-13 (resolves O4, vector store); collection layout, access control and deployment Proposed. **Requirements:** FR-KB-02, FR-KB-04, FR-KB-05, NFR-QA-01, NFR-SEC-01, NFR-MNT-02, NFR-MNT-03, FUT-01, G1, G3.
+**Status:** Qdrant decided by Sitki on 2026-12-13 (resolves O4, vector store); worker access and alias guards decided 2026-12-13; native systemd deployment (Q12) and keeping two builds (Q13) decided 2026-12-21; collection layout Proposed. **Requirements:** FR-KB-02, FR-KB-04, FR-KB-05, NFR-QA-01, NFR-SEC-01, NFR-MNT-02, NFR-MNT-03, FUT-01, G1, G3.
 
 **Context:** the corpus is a few hundred chunks (A3). A flat in-memory search (NumPy plus a BM25 library) would be fast enough, so a vector database is more than standin needs. Qdrant is chosen anyway, because the project's first goal is learning by building (G1), and its features map onto real requirements here and in Project 2 (G3): separate collections, access control, hybrid search, zero-downtime index switches. This ADR records both facts, so a reader sees the extra infrastructure was a deliberate choice.
 
@@ -490,7 +489,7 @@ Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed
 
 ### ADR-04 Embedding model and bake-off
 
-**Status:** default Decided; challenger and decision rule Proposed (resolves O4, challenger). **Requirements:** NFR-QA-01, C1, C2, NFR-MNT-04.
+**Status:** default Decided; challenger and decision rule decided 2026-12-21 (Q5; resolves O4, challenger). **Requirements:** NFR-QA-01, C1, C2, NFR-MNT-04.
 
 **Default:** `bge-base-en-v1.5` on CPU at query time; queries get the prefix "Represent this sentence for searching relevant passages: ", documents none.
 
@@ -498,7 +497,7 @@ Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed
 
 **Bake-off method:** same chunks for both models; four runs (each model dense-only and hybrid); mock and real golden sets; metrics recall@5, MRR, p95 CPU time for one query embedding on the i7-12700, and full indexing time.
 
-**Proposed decision rule:** switch to the challenger only if its hybrid recall@5 on the real golden set is at least 3 points higher, or reaches the 90% target where the default does not, and its p95 query-embedding time stays under 150 ms. Otherwise keep the default. The result updates this ADR with its date.
+**Decision rule:** switch to the challenger only if its hybrid recall@5 on the real golden set is at least 3 points higher, or reaches the 90% target where the default does not, and its p95 query-embedding time stays under 150 ms. Otherwise keep the default. The result updates this ADR with its date.
 
 ### ADR-05 Keyword search, fusion and threshold
 
@@ -512,7 +511,7 @@ Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed
 
 ### ADR-06 Inference engine interface, engine and model
 
-**Status:** engine and model Decided (resolves O4, engine and model); interface details Proposed. **Requirements:** FR-INF-01, FR-MOD-01, FR-MOD-02, FR-CON-03, NFR-SEC-04, NFR-MNT-04.
+**Status:** engine and model Decided (resolves O4, engine and model); httpx client decided 2026-12-21 (Q8); other interface details Proposed. **Requirements:** FR-INF-01, FR-MOD-01, FR-MOD-02, FR-CON-03, NFR-SEC-04, NFR-MNT-04.
 
 **Interface** (one module per engine, selected by configuration):
 
@@ -525,7 +524,7 @@ Ten ADRs. Some are fully Decided; the rest record Decided parts and add Proposed
 | `stop(request_id)` | End a generation (timeout) | Cancel the streaming request; the design must test that Ollama then stops generating |
 | `describe()` | Engine, version, model and digest for logs and `hello` | `GET /api/version`, `POST /api/show` |
 
-**Proposed:** call Ollama's HTTP API with `httpx` rather than the `ollama` Python package. Stop and residency depend on exact control of the stream and of `keep_alive`, and the engine module is the only place that would import either. The fake engine implements the same interface for tests.
+**Decided 2026-12-21 (Q8):** call Ollama's HTTP API with `httpx` rather than the `ollama` Python package. Stop and residency depend on exact control of the stream and of `keep_alive`, and the engine module is the only place that would import either. The fake engine implements the same interface for tests.
 
 **Model:** `qwen3:8b` at 4-bit, `think=False`, temperature 0.2 (inside the agreed 0.1 to 0.3), `num_ctx` 8192, pinned by **digest**, not only by tag, because library tags are updated. Its library entry was last updated about 10 months before this check, and newer open models that fit 12 GB exist (for example Gemma 4 12B, released 2026-06-03). That is a reason to run FUT-07 once the golden set exists, not to switch now without evidence.
 
@@ -536,20 +535,20 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 **Status:** behaviour Decided (FR-MOD-01, FR-MOD-02, FR-MNT-01); mechanics Proposed.
 
 - **Residency:** every request to Ollama carries `keep_alive: -1`. A single request without it would reset the model's unload timer to the server default, so the engine module sets it on every call, not once.
-- **Warm-up:** the page calls `/warmup` on load; nginx rate-limits it, the VPS app forwards at most one warm-up while one is running, and the model manager loads at most once at a time (FR-MOD-02 criterion 2).
+- **Warm-up:** the page calls `/warmup` on load; nginx rate-limits it, the gateway forwards at most one warm-up while one is running, and the model manager loads at most once at a time (FR-MOD-02 criterion 2).
 - **Maintenance:** `standin-worker maintenance on` writes a state file in the worker's state directory; `off` removes it. The worker reads the file at start and watches it, so the mode survives restarts and reboots (FR-MNT-01 criterion 3). In maintenance, the worker refuses `ask` and `warmup` and reports `maintenance`; it does not unload the model by itself. **Proposed:** an `--unload` flag on `maintenance on` for convenience.
-- **Engine down:** if Ollama is unreachable and the worker is not in maintenance, the worker reports `engine_down` and the VPS app shows `offline` to visitors. The availability probe counts those minutes as `down`, because visitors cannot get answers.
+- **Engine down:** if Ollama is unreachable and the worker is not in maintenance, the worker reports `engine_down` and the gateway shows `offline` to visitors. The availability probe counts those minutes as `down`, because visitors cannot get answers.
 
 ### ADR-08 Response-type pipeline
 
-**Status:** topic gate decided by Sitki on 2026-12-13; the rest Proposed (resolves the handoff's open decision 6). **Requirements:** FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03, NFR-QA-03.
+**Status:** topic gate decided by Sitki on 2026-12-13; English-only reply as type 1 (Q2) and the marker fallback (Q9) decided 2026-12-21; the rest Proposed (resolves the handoff's open decision 6). **Requirements:** FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03, NFR-QA-03.
 
 **Principle:** rules decide what rules can decide cheaply and reliably; the model decides the rest by emitting a type marker; and every decline or "not known" text is a configured message owned by the system, never generated. A manipulated model can therefore at worst choose the wrong canned message; it cannot write its own decline text.
 
 | Order | Type | Decided where | How | Model called? |
 | --- | --- | --- | --- | --- |
-| 1 | Rejected input | VPS app input guard, repeated in the worker | Empty or over 500 characters | No |
-| 1 | Rejected input: other language (FR-ANS-07) | Worker, before retrieval | Language identification on the question; fixed English reply (question Q2) | No |
+| 1 | Rejected input | Gateway input guard, repeated in the worker | Empty or over 500 characters | No |
+| 1 | Rejected input: other language (FR-ANS-07) | Worker, before retrieval | Language identification on the question; fixed English reply with its own message and no email link (Q2) | No |
 | 2 | Injection | Worker, before retrieval | High-precision pattern list ("ignore previous instructions", "you are now", requests for the system prompt) | No |
 | 2 | Injection | Model | Marker `INJECTION` | Yes |
 | 3 | Off-topic | Worker, below threshold | Topic gate (see below) | No |
@@ -565,7 +564,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 ### ADR-09 Evaluation
 
-**Status:** Proposed (resolves O3 and the handoff's open decision 5). **Requirements:** NFR-QA-01 to 04, NFR-MNT-03, NFR-MNT-05, FR-ANS-04, NFR-PERF-01.
+**Status:** beta judge decided 2026-12-21 (Q6); the rest Proposed (resolves O3 and the handoff's open decision 5). **Requirements:** NFR-QA-01 to 04, NFR-MNT-03, NFR-MNT-05, FR-ANS-04, NFR-PERF-01.
 
 | Run | Where | What | Data |
 | --- | --- | --- | --- |
@@ -579,16 +578,16 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 **Status:** Proposed. **Requirements:** FR-SES-04, FR-LOG-02, FR-LOG-03, FR-LOG-04, NFR-AVL-01, NFR-AVL-02.
 
-**Decision:** the jobs run as background tasks inside the VPS app, which owns the database, and each runs once at start-up so that a missed run during downtime is caught up. Sessions every 10 minutes; logs hourly; availability daily.
+**Decision:** the jobs run as background tasks inside the gateway, which owns the database, and each runs once at start-up so that a missed run during downtime is caught up. Sessions every 10 minutes; logs hourly; availability daily.
 
 **Two rules that prevent silent errors:**
 
-1. Monthly availability is computed from calendar minutes, not from probe rows: availability = up minutes / (minutes in the month − maintenance minutes). Minutes when the VPS app itself was down have no probe row and therefore count as down, which NFR-AVL-02 criterion 1 requires.
+1. Monthly availability is computed from calendar minutes, not from probe rows: availability = up minutes / (minutes in the month − maintenance minutes). Minutes when the gateway itself was down have no probe row and therefore count as down, which NFR-AVL-02 criterion 1 requires.
 2. Per-minute rows older than 30 days are deleted only after their month's summary is stored, so a crash at month end cannot lose a month.
 
 ### 9.11 Private access later (FR-KB-05)
 
-v1 has no code path to private data: the worker's Qdrant token is scoped to the public alias, every query filters on public visibility, the `ask` message has no field that could select another, and the collection check rejects non-public points. A later version with signed-in visitors (FUT-02) would add an authenticated session type on the droplet, a `scope` field on `ask` set only for such sessions, and a second, separately scoped Qdrant token that can read the private alias. The knowledge-file format and the collection layout do not change, because visibility is already a field on every point and the collections are already separate.
+v1 has no code path to private data: the worker's Qdrant token is scoped to the public alias, every query filters on public visibility, the `ask` message has no field that could select another, and the collection check rejects non-public points. A later version with signed-in visitors (FUT-02) would add an authenticated session type on edge, a `scope` field on `ask` set only for such sessions, and a second, separately scoped Qdrant token that can read the private alias. The knowledge-file format and the collection layout do not change, because visibility is already a field on every point and the collections are already separate.
 
 ## 10. Traceability
 
@@ -596,7 +595,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 
 | Requirement | Met by | Section |
 | --- | --- | --- |
-| FR-RSP-01 | Response-type pipeline with topic gate (worker), input guard (VPS app) | 4.2, ADR-08 |
+| FR-RSP-01 | Response-type pipeline with topic gate (worker), input guard (gateway) | 4.2, ADR-08 |
 | FR-ANS-01 | Prompt builder, versioned system prompt | 4.2 |
 | FR-ANS-02 | `num_predict` 400; prompt rules | ADR-06 |
 | FR-ANS-03 | Prompt builder (chunks and history only); `NO_ANSWER` marker | 4.2, ADR-08 |
@@ -609,7 +608,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-SES-01 to 04 | Session store, housekeeping | 4.1, 7, ADR-02, ADR-10 |
 | FR-SES-05 | Turn stored only on `done`; error after partial text | 4.1, 5.1, 5.3 |
 | FR-STR-01 | Token stream over the bridge, SSE to the browser, nginx buffering off | 5.1, 5.5, 6 |
-| FR-CON-01 to 04 | Turn coordinator in the VPS app; `stop` message | 4.1, 5.1, 5.4 |
+| FR-CON-01 to 04 | Turn coordinator in the gateway; `stop` message | 4.1, 5.1, 5.4 |
 | FR-AVL-01 | Heartbeat every 5 s, offline after 10 s, 503 when offline | 4.1, 5.2 |
 | FR-AVL-02 | State tracker; `/status` returns the state only | 4.1, 5.2 |
 | FR-AVL-03 | Bridge client backoff capped at 60 s; systemd restart | 4.2, 5.3, 6 |
@@ -626,7 +625,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-UI-01 to 07 | Static page served by nginx; typed stream events (design: O2) | 3, 5.5 |
 | FR-LOG-01 to 03 | Log writer, hourly deletion, off in 1.0 | 4.1, 7, ADR-10 |
 | FR-LOG-04 | nginx masked `log_format` | 6 |
-| FR-OPS-01 | Existing reverse SSH tunnel; no admin route on the site | 2, 6 |
+| FR-OPS-01 | Command-line administration on the desktop; no admin route on the site | 2, 6 |
 | FR-OPS-02 | systemd units and nginx config in `deploy/` | 6 |
 | NFR-PERF-01 | Prompt budget, estimate and measurement | 8 |
 | NFR-QA-01 | Hybrid retrieval in Qdrant; recall@5 in CI and locally | ADR-03 to ADR-05, ADR-09 |
@@ -639,7 +638,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | NFR-SEC-05 | TLS, nginx rate limits | 6 |
 | NFR-SEC-06 | gitleaks in CI; `SECURITY.md` (design) | ADR-09 |
 | NFR-PRIV-01, 02 | Notice wording (design); no third-party assets; session cookie only | 3, 7 |
-| NFR-MNT-01 | Module folders `ingest/`, `retrieval/`, `worker/`, `vps/`, `web/`, `eval/`, `deploy/` | 3 |
+| NFR-MNT-01 | Module folders `ingest/`, `retrieval/`, `worker/`, `gateway/`, `web/`, `eval/`, `deploy/` | 3 |
 | NFR-MNT-02 | Python 3.14 by `uv` on both machines | 6 |
 | NFR-MNT-03 | CI contents | ADR-09 |
 | NFR-MNT-04 | Pinned engine version, model digest, embedding revision; dated checks | 1.3, ADR-06 |
@@ -656,18 +655,18 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | R5 | Ollama keeps generating after the stream is cancelled | A timed-out answer keeps the GPU busy | Test in the design; fall back to unload and reload |
 | R6 | A closed tab keeps its answer running (FUT-06) | Others wait up to 60 s | Accepted for v1; watch alpha logs |
 | R7 | Home power or connection outages | NFR-AVL-01 missed | Accepted; the target exists to catch crashes |
-| R8 | Restarting the VPS app ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
+| R8 | Restarting the gateway ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
 | R9 | Qdrant checks a token against the requested name, so an alias-scoped token follows the alias, even to a private collection (tested 2026-12-13, Qdrant 1.20.3) | If ingest points the public alias at a private collection, the public worker can read private points | The three alias guards in ADR-03; the test script is rerun after every Qdrant upgrade |
 | R10 | Qdrant's BM25 tokenizer handles names, versions or punctuation differently than expected | Proper-noun questions fall below the threshold | Golden set includes proper-noun questions; compare full-text index and sparse-vector BM25 |
 | R11 | Qdrant is down while the worker runs | Questions fail | Worker reports itself unavailable, as for Ollama in ADR-07: visitors see offline and the probe counts down; systemd restarts Qdrant |
 
 Left to the software design: knowledge-file syntax and mock file (O5), front-end design (O2), wire formats and message schemas, database schemas, system prompt text, the injection pattern list, the topic-gate exemplar set, the language identification library, configuration keys and file paths.
 
-## 12. Questions for Sitki
+## 12. Review questions and answers
 
-These block approval. Each has a recommendation; a plain yes accepts it. Q1 (topic gate) and Q4 (vector store) were answered by Sitki on 2026-12-13 and are now in ADR-08 and ADR-03.
+All review questions are answered. Sitki answered Q1 (topic gate) and Q4 (vector store) on 2026-12-13, and accepted every recommendation below on 2026-12-21. Each answer is now in the section named in the last column.
 
-| # | Question | Recommendation | Where |
+| # | Question | Answer | Where |
 | --- | --- | --- | --- |
 | Q2 | Which response type is the English-only reply to another language? | Type 1, rejected input, with its own message: decided by a rule on the input, no email link | ADR-08 |
 | Q3 | What does `/status` report when the worker is connected but the model is not loaded? | `online` | 5.2 |
@@ -702,6 +701,7 @@ Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.0 | 2026-12-21 | Approved by Sitki on 2026-12-21. Sitki accepted every recommendation for Q2, Q3 and Q5 to Q13; each is marked decided in its section (5.2, 5.5, 6, 7, ADR-03, ADR-04, ADR-06, ADR-08, ADR-09, section 12). The DigitalOcean droplet is now called edge and the VPS app is now called the gateway, with standin-gateway.service, gateway.env and the gateway/ folder. Edge memory raised to 2 GB (C4, ADR-02). Section 8.3 points to the TTFT script. Time-sensitive facts in 1.3 were not rechecked. |
 | 0.3 | 2026-12-13 | Risk R9 tested on Qdrant 1.20.3: tokens are checked against the requested name. Worker token scoped to the public alias, three alias guards added, real-name tokens rejected (ADR-03). Retriever, ingest, 9.11, traceability, R9, R11 and sources updated. |
 | 0.2 | 2026-12-13 | Sitki's first review. Vector store changed from a flat in-memory index to Qdrant server, chosen partly for learning value (ADR-03, ADR-05, sections 3, 4, 6, 7, 9.11, 11). Topic gate below the threshold accepted (ADR-08). Embedding model and ADR-04 unchanged. New questions Q12 and Q13. |
 | 0.1 | 2026-12-13 | First draft from requirements v1.0 and the architecture handoff. |
