@@ -16,11 +16,15 @@ What it does:
      model's real chat template, because the requests go through /api/chat.
   2. Sizes are calibrated against Ollama's own prompt_eval_count, so the token
      counts are real counts from the model's tokenizer, not estimates.
-  3. Sends each prompt N times (default 50) with think=False, num_ctx=8192 and
-     keep_alive=-1, streaming.
-  4. Records prompt_eval_count, prompt_eval_duration and the wall-clock time to
-     the first streamed token for every run.
-  5. Prints p50 / p95 per size and writes everything, plus the Ollama version
+  3. Sends each prompt size N times (default 50) with think=False, num_ctx=8192
+     and keep_alive=-1, streaming. Every call starts with a fresh random nonce,
+     so Ollama's prompt cache cannot serve it: each run is a cold prefill, the
+     conservative case section 8 assumes.
+  4. Checks with /api/ps that the whole model sits in VRAM and stops if part of
+     it runs on the CPU (override with --allow-cpu).
+  5. Records prompt_eval_count, prompt_eval_duration, the wall-clock time to
+     the first streamed token and the generation rate for every run.
+  6. Prints p50 / p95 per size and writes everything, plus the Ollama version
      and the model digest, to a JSON file.
 """
 
@@ -210,7 +214,12 @@ def chat_stream(client: httpx.Client, host: str, model: str, messages: list[dict
     }
 
 
-def calibrate(client, host, model, sc: Scenario, chunks, num_ctx, tol, seed) -> tuple[list[dict], int]:
+def nonce(tag: str) -> str:
+    """A throwaway prefix that makes every prompt new to Ollama's prompt cache."""
+    return f"{tag}{random.randrange(10**6):06d} "
+
+
+def calibrate(client, host, model, sc: Scenario, chunks, num_ctx, tol, seed) -> tuple[int, int]:
     """Adjust the retrieved-context size until prompt_eval_count is within tol of the target."""
     fixed_chars = len(SYSTEM_PROMPT) + sc.turns * (sc.q_chars + sc.a_chars + 20) + sc.question_chars
     chunk_chars = max(int((sc.target - 90) * 4 - fixed_chars), 400)
@@ -218,8 +227,7 @@ def calibrate(client, host, model, sc: Scenario, chunks, num_ctx, tol, seed) -> 
     for i in range(10):
         # A throwaway nonce at the start keeps Ollama's prompt cache from hiding
         # the true token count while we calibrate.
-        nonce = f"cal{random.randrange(10**6):06d} "
-        msgs = build_messages(sc, chunks, chunk_chars, seed, nonce=nonce)
+        msgs = build_messages(sc, chunks, chunk_chars, seed, nonce=nonce("cal"))
         r = chat_stream(client, host, model, msgs, num_predict=1, num_ctx=num_ctx)
         count = r["prompt_eval_count"]
         print(f"    calibration {i + 1}: {count} tokens (target {sc.target}, context {chunk_chars} chars)")
@@ -229,7 +237,24 @@ def calibrate(client, host, model, sc: Scenario, chunks, num_ctx, tol, seed) -> 
             sys.exit("Ollama did not report prompt_eval_count; cannot calibrate.")
         # About 4 characters per token for English prose; the loop corrects the rest.
         chunk_chars = max(int(chunk_chars + (sc.target - count) * 4), 200)
-    return build_messages(sc, chunks, chunk_chars, seed), count
+    return chunk_chars, count
+
+
+def vram_share(client: httpx.Client, host: str, model: str) -> dict:
+    """How much of the loaded model Ollama holds in VRAM, from /api/ps."""
+    models = client.get(f"{host}/api/ps").json().get("models", [])
+    m = next((m for m in models if m.get("name") == model or m.get("model") == model), None)
+    if m is None:
+        return {"loaded": False, "size": 0, "size_vram": 0, "vram_share": 0.0}
+    size, vram = m.get("size", 0), m.get("size_vram", 0)
+    return {"loaded": True, "size": size, "size_vram": vram,
+            "vram_share": (vram / size) if size else 0.0}
+
+
+def gen_tok_per_s(r: dict) -> float:
+    """Generation rate after the first token, from the streamed run."""
+    after = r["total_s"] - r["ttft_s"]
+    return (r["eval_count"] - 1) / after if r["eval_count"] > 1 and after > 0 else 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -255,6 +280,8 @@ def main() -> None:
     ap.add_argument("--num-predict", type=int, default=8,
                     help="output cap per run; only the start of the answer matters for TTFT")
     ap.add_argument("--out", type=Path, default=None, help="JSON results file")
+    ap.add_argument("--allow-cpu", action="store_true",
+                    help="continue even if part of the model is not in VRAM (results are then not valid for section 8)")
     args = ap.parse_args()
 
     chunks = load_chunks(args.kb)
@@ -278,19 +305,30 @@ def main() -> None:
         for target in sizes:
             sc = scenario_for(target)
             print(f"\n== {target} tokens ==")
-            msgs, _ = calibrate(client, args.host, args.model, sc, chunks, args.num_ctx,
-                                args.tolerance, seed=target)
-            # Untimed warm-up with the real prompt (loads the model if it was unloaded).
-            warm = chat_stream(client, args.host, args.model, msgs, args.num_predict, args.num_ctx)
+            chunk_chars, _ = calibrate(client, args.host, args.model, sc, chunks, args.num_ctx,
+                                       args.tolerance, seed=target)
+
+            def fresh() -> list[dict]:
+                return build_messages(sc, chunks, chunk_chars, target, nonce=nonce("run"))
+
+            # Untimed warm-up (loads the model if it was unloaded).
+            warm = chat_stream(client, args.host, args.model, fresh(), args.num_predict, args.num_ctx)
             print(f"    warm-up: prompt {warm['prompt_eval_count']} tokens, TTFT {warm['ttft_s']:.2f} s (not counted)")
+            placement = vram_share(client, args.host, args.model)
+            print(f"    model in VRAM: {placement['vram_share']:.0%} "
+                  f"({placement['size_vram'] / 2**30:.1f} of {placement['size'] / 2**30:.1f} GiB)")
+            if placement["vram_share"] < 0.99 and not args.allow_cpu:
+                sys.exit("Part of the model is not in VRAM, so Ollama runs it (partly) on the CPU and the "
+                         "results would not describe the GPU. Check `ollama ps` and `nvidia-smi`, free the GPU "
+                         "and run again, or pass --allow-cpu to measure anyway.")
             runs = []
             for i in range(args.runs):
-                r = chat_stream(client, args.host, args.model, msgs, args.num_predict, args.num_ctx)
+                r = chat_stream(client, args.host, args.model, fresh(), args.num_predict, args.num_ctx)
                 runs.append(r)
                 print(f"\r    run {i + 1}/{args.runs}  TTFT {r['ttft_s']:.2f} s  "
                       f"prompt_eval_count {r['prompt_eval_count']}   ", end="", flush=True)
             print()
-            results.append({"target_tokens": target, "warmup": warm, "runs": runs})
+            results.append({"target_tokens": target, "warmup": warm, "placement": placement, "runs": runs})
 
     # ---- summary ----
     summary = []
@@ -312,18 +350,20 @@ def main() -> None:
             "ttft_s_p50": statistics.median(ttft),
             "ttft_s_p95": pct(ttft, 95),
             "ttft_s_max": max(ttft),
+            "gen_tok_per_s_p50": statistics.median([gen_tok_per_s(r) for r in runs]),
+            "vram_share": res["placement"]["vram_share"],
             "runs": len(runs),
         }
         summary.append(row)
 
     print("\nResults (TTFT = wall-clock from request sent to first streamed content token)\n")
-    hdr = f"{'target':>7} {'prompt tok':>10} {'evaluated':>10} {'prefill p50':>12} {'prefill p95':>12} {'tok/s':>7} {'TTFT p50':>9} {'TTFT p95':>9}"
+    hdr = f"{'target':>7} {'prompt tok':>10} {'evaluated':>10} {'prefill p50':>12} {'prefill p95':>12} {'tok/s':>7} {'TTFT p50':>9} {'TTFT p95':>9} {'gen tok/s':>9}"
     print(hdr)
     print("-" * len(hdr))
     for s in summary:
         print(f"{s['target_tokens']:>7} {s['prompt_tokens_first_run']:>10} {int(s['prompt_eval_count_median']):>10} "
               f"{s['prefill_ms_p50']:>10.0f}ms {s['prefill_ms_p95']:>10.0f}ms {s['prefill_tok_per_s_p50']:>7.0f} "
-              f"{s['ttft_s_p50']:>8.2f}s {s['ttft_s_p95']:>8.2f}s")
+              f"{s['ttft_s_p50']:>8.2f}s {s['ttft_s_p95']:>8.2f}s {s['gen_tok_per_s_p50']:>9.1f}")
     print("\n'prompt tok' = full prompt length; 'evaluated' = median prompt_eval_count over the runs.")
     for s in summary:
         if s["prompt_tokens_first_run"] and s["prompt_eval_count_median"] < 0.8 * s["prompt_tokens_first_run"]:
@@ -337,7 +377,8 @@ def main() -> None:
         "model": args.model,
         "model_digest": digest,
         "settings": {"think": False, "num_ctx": args.num_ctx, "keep_alive": -1,
-                     "num_predict": args.num_predict, "runs_per_size": args.runs},
+                     "num_predict": args.num_predict, "runs_per_size": args.runs,
+                     "fresh_prompt_per_run": True, "allow_cpu": args.allow_cpu},
         "knowledge_file": args.kb.name,
         "summary": summary,
         "results": results,
