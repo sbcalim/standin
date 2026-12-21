@@ -4,7 +4,7 @@
 
 ## 1. Introduction
 
-This version (1.1) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; The first measurement, on 2026-12-14, was not valid and must be repeated before the design relies on these figures (section 8.3).
+This version (1.1) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The time to first token is about 1.9 s for a typical prompt and about 3.5 s for the worst case, against the 5 s target: the model's part was measured on 2026-12-21, while retrieval and the bridge are estimates (section 8).
 
 |  |  |
 | --- | --- |
@@ -44,7 +44,7 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 
 | Item | Fact used here | Source | Confidence |
 | --- | --- | --- | --- |
-| Ollama | Latest release v0.40.25, published 2026-12-19. v0.40.22 was published 2026-12-05, not 2026-12-11 as v1.0 said. The 2026-12-14 TTFT run used v0.40.19 | GitHub releases page | Primary |
+| Ollama | Latest release v0.40.25, published 2026-12-19. v0.40.22 was published 2026-12-05, not 2026-12-11 as v1.0 said. Both TTFT runs (2026-12-14 and 2026-12-21) used v0.40.19 | GitHub releases page | Primary |
 | `qwen3:8b` | 5.2 GB download, 40K context window, 36 layers, Apache 2.0; library entry last updated about 10 months ago | Ollama library | Primary |
 | PyTorch | 2.15 ships wheels for Python 3.11 to 3.15, including 3.14 | Package index metadata, PyTorch notice of 2026-09-16 | Good |
 | Qdrant server | Latest release v1.21.0, published 2026-12-21; v1.20.4 published 2026-12-15 (one consensus fix); v1.20.3 published 2026-12-01. v1.21.0 adds `service.jwt_require_access_claim`, a separate JWT signing secret and a startup warning for ineffective JWT RBAC configs. Collections created on 1.21 roll back only to 1.20.2 or later | GitHub releases page | Primary |
@@ -54,9 +54,9 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 | Qwen3-Embedding-0.6B | 0.6B parameters, 1024 dimensions, 32K tokens, Apache 2.0, query-side instruction | Hugging Face model card | Primary |
 | `bge-base-en-v1.5` | MIT, 768 dimensions, 512 tokens, query prefix "Represent this sentence for searching relevant passages: ", none for documents | Hugging Face model card | Primary |
 | `gemma4:12b` | About 7.6 GB at 4-bit in Ollama, Apache 2.0, released 2026-06-03 | Several 2026 guides | Secondary, not rechecked 2026-12-21; check the Ollama library entry when pinning |
-| RTX 3060 prefill | Qwen3 8B Q4\_K: about 1,697 tokens/s at 4K context, 1,119 tokens/s at 16K (llama.cpp) | Hardware Corner benchmark | Secondary, not rechecked 2026-12-21; the 2026-12-14 measurement was not valid (section 8.3) |
+| RTX 3060 speed | Measured by Sitki on 2026-12-21 with Ollama 0.40.19 and `qwen3:8b`, model 100% in VRAM, fresh prompt for every call: prefill about 2,140 tokens/s at 1.0K tokens, 2,120 at 3.1K and 2,015 at 5.7K; generation 52 to 59 tokens/s | `eval/results/ttft_results_20261221_200741.json` | Primary, own measurement; repeat when the Ollama version or the model changes |
 
-Qdrant fusion, Qdrant access control, `qwen3:8b`, PyTorch and Qwen3-Embedding-0.6B were rechecked or are "available since" facts that later releases do not undo. Pin `qdrant-client` at 1.20.1 or later and never install its `orjson` extra. Rerun `qdrant_alias_token_test.sh` before moving Qdrant to any 1.21.x release (R9).
+Qdrant fusion, Qdrant access control, `qwen3:8b`, PyTorch and Qwen3-Embedding-0.6B were rechecked or are "available since" facts that later releases do not undo. Pin `qdrant-client` at 1.20.1 or later and never install its `orjson` extra. Rerun `deploy/checks/qdrant_alias_token_test.sh` before moving Qdrant to any 1.21.x release (R9).
 
 ## 2. System context
 
@@ -360,7 +360,7 @@ Two rules keep the promises in the data notice true:
 
 ## 8. TTFT feasibility
 
-The estimate is about 2.0 s for a typical prompt and about 4.1 s for the worst case, under the 5 s p95 target (NFR-PERF-01) but with less than 1 s of margin at the worst case. The prefill speeds are secondary benchmark figures, so Sitki should measure before the design phase.
+TTFT is about 1.9 s for a typical prompt and about 3.5 s for the worst case, under the 5 s p95 target (NFR-PERF-01) with about 1.5 s of margin at the worst case. The model's part, 1.59 s and 3.07 s at p95, was measured on the desktop on 2026-12-21 (section 8.3); retrieval, hold-back and the bridge are estimates. The first estimate was 2.0 s and 4.1 s.
 
 ### 8.1 Prompt length
 
@@ -378,32 +378,35 @@ The estimate is about 2.0 s for a typical prompt and about 4.1 s for the worst c
 | Step | Typical | Worst case | Basis |
 | --- | --- | --- | --- |
 | Retrieval (query embedding on CPU, one Qdrant batch request on localhost) | ≈ 0.1 s | ≈ 0.2 s | Estimate; depends on the embedding model (ADR-04) |
-| Prefill | 1.8 s at ≈ 1,700 tokens/s | 3.8 s at ≈ 1,500 tokens/s | Hardware Corner: 1,697 tokens/s at 4K, 1,119 at 16K |
-| Type-marker hold-back (2 to 4 tokens) | ≈ 0.1 s | ≈ 0.1 s | About 40 tokens/s generation |
+| Ollama time to first token, p95 (prefill and first token) | 1.59 s at 3,088 tokens | 3.07 s at 5,750 tokens | Measured 2026-12-21 (section 8.3): prefill about 2,120 and 2,015 tokens/s |
+| Type-marker hold-back (2 to 4 tokens) | ≈ 0.1 s | ≈ 0.1 s | Rounded up: 4 tokens take under 0.1 s at the measured 52 to 56 tokens/s |
 | Bridge and nginx | < 0.1 s | < 0.1 s | Estimate |
-| **TTFT** | **≈ 2.0 s** | **≈ 4.1 s** |  |
+| **TTFT** | **≈ 1.9 s** | **≈ 3.5 s** | Sum of the rows; the worst case leaves about 1.5 s under the 5 s target |
 
-VRAM: `qwen3:8b` weights take about 5.2 GB. The KV cache at 8,192 tokens is about 1.1 GiB (36 layers × 8 key-value heads × 128 dimensions × 2 × 2 bytes ≈ 144 KiB per token). With compute buffers, the total stays near 7 to 7.5 GB, leaving about 4.5 GB free. That is not enough to keep a 12B judge loaded at the same time (ADR-09).
+VRAM: Ollama reported 6.3 GB (5.9 GiB) in use for `qwen3:8b` at `num_ctx` 8192, weights, KV cache and buffers together, all in VRAM (measured 2026-12-21). That leaves at most about 6 GiB of the card's 12 GB, which is not enough to keep a 12B judge such as `gemma4:12b` (about 7.6 GB, section 1.3) loaded at the same time (ADR-09).
 
-If the measurement misses the target, the levers in order are: store a shortened form of past answers in the history, retrieve 4 chunks instead of 5, then try the engine's flash-attention and quantised KV-cache settings. Ollama can reuse the KV cache for a repeated prompt prefix, which would help follow-up turns, but with a single slot shared by all visitors the estimate does not count on it.
+The measurement meets the target, so v1 needs none of the levers. If a longer prompt or a different model misses it later, they are, in order: store a shortened form of past answers in the history, retrieve 4 chunks instead of 5, then try the engine's flash-attention and quantised KV-cache settings. Ollama can reuse the KV cache for a repeated prompt prefix, which would help follow-up turns, but with a single slot shared by all visitors these figures do not count on it: every measured call was a cold prefill.
 
-### 8.3 Measurement before the design phase
+### 8.3 Measurement (2026-12-21)
 
-Sitki runs this once on the desktop, model warm, nothing else on the GPU:
+Method: Sitki ran `eval/ttft_bench.py` on the desktop, model warm, nothing else on the GPU:
 
-1. Build three prompts from the real knowledge file with the real chat template: about 1,000, 3,100 and 5,700 tokens.
-2. Send each prompt 50 times to Ollama with `think=False`, `num_ctx` 8192 and `keep_alive` -1.
-3. Record Ollama's `prompt_eval_count` and `prompt_eval_duration`, and the wall-clock time to the first streamed token.
+1. Build three prompts from the real knowledge file with the real chat template: about 1,000, 3,100 and 5,700 tokens (993, 3,088 and 5,750 measured).
+2. Send each prompt size 50 times to Ollama with `think=False`, `num_ctx` 8192 and `keep_alive` -1, every call starting with a new random prefix so the prompt cache cannot serve it.
+3. Record Ollama's `prompt_eval_count` and `prompt_eval_duration`, the wall-clock time to the first streamed token, and the share of the model held in VRAM (`/api/ps`); stop if it is below 100%.
 4. Report p50 and p95 for each size, the Ollama version and the model digest.
 
-The script is eval/ttft\_bench.py.
+| Prompt (tokens) | Prefill p50 (ms) | Prefill (tokens/s) | First token p50 (s) | First token p95 (s) | Slowest (s) | Generation (tokens/s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 993 | 464 | 2,141 | 0.50 | 0.50 | 0.51 | 59 |
+| 3,088 | 1,458 | 2,118 | 1.57 | 1.59 | 2.42 | 56 |
+| 5,750 | 2,853 | 2,015 | 3.06 | 3.07 | 3.10 | 52 |
 
-**First run, 2026-12-14 (Ollama 0.40.19, `qwen3:8b` digest `500a1f06…`): not valid.** Two faults, found 2026-12-21:
+Ollama 0.40.19, `qwen3:8b` digest `500a1f06…`, 100% in VRAM (6.3 GB loaded). All 150 timed calls evaluated the full prompt, so none came from the cache. One call at 3,088 tokens took 2.42 s, as the warm-up did; the cause is unknown and the p95 is not affected. Results: `eval/results/ttft_results_20261221_200741.json`.
 
-- The script sent the same prompt 50 times, so Ollama served it from its prompt cache. The timed runs report 0.15 to 0.24 s to first token and up to 28,500 tokens/s prefill, which is not possible on an RTX 3060. Ollama still reported the full `prompt_eval_count`, so the script's cache warning did not fire.
-- The uncached warm-up calls ran prefill at 48 to 73 tokens/s (42 s to first token at 3,081 tokens, 119 s at 5,743), and the cached runs generated about 7 tokens/s. Both match CPU inference, not the GPU, so the model most likely ran on the CPU.
+**Not measured here:** retrieval, the type-marker hold-back and the bridge between edge and desktop stay estimates until the worker and gateway exist. NFR-PERF-01 excludes time spent waiting in the queue. Repeat the run when Ollama or the model changes; v0.40.25 was current on 2026-12-21.
 
-The script now gives every timed run a fresh prompt and records how much of the model Ollama holds in VRAM. Before rerunning, check that `ollama ps` shows 100% GPU for `qwen3:8b`. Until a valid run exists, section 8.2 stays an estimate.
+**First run, 2026-12-14: not valid, kept in `eval/results/` for the record.** The script sent one prompt 50 times, so Ollama served it from its prompt cache (0.15 to 0.24 s to first token, up to 28,500 tokens/s prefill, which is not possible on an RTX 3060). The calls the cache could not serve ran at 48 to 73 tokens/s prefill and about 7 tokens/s generation, which matches CPU inference. The script now uses a fresh prompt for every call and stops if the model is not fully in VRAM.
 
 ## 9. Architecture decisions
 
@@ -656,7 +659,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 
 | # | Risk | Effect | Mitigation |
 | --- | --- | --- | --- |
-| R1 | Worst-case TTFT has under 1 s of margin, on secondary benchmark figures | NFR-PERF-01 missed on long conversations | Measure first (8.3); levers in 8.2 |
+| R1 | Worst-case TTFT has about 1.5 s of margin (model part measured, retrieval and bridge estimated) | NFR-PERF-01 missed on long conversations, or after an engine or model change | Rerun `eval/ttft_bench.py` after any such change (8.3); levers in 8.2 |
 | R2 | `qwen3:8b` does not emit the type marker reliably | Correct answers turn into "I don't know" | Evaluation reports the `marker_missing` rate; tune the prompt; FUT-07 if it stays high |
 | R3 | The topic gate misclassifies | Off-topic questions get the email link, or real ones are declined | Labelled exemplar set; response-type accuracy in every evaluation |
 | R4 | A dependency lacks Python 3.14 wheels | Setup fails or forces a version change | Run `uv lock` for both machines as the first design task, before any code |
@@ -695,7 +698,7 @@ Checked 2026-12-13; Ollama, Qdrant, `qdrant-client`, PyTorch, `qwen3:8b` and `bg
 - `docs/requirements.md` v1.0, tag `req-v1.0`, [github.com/sbcalim/standin](https://github.com/sbcalim/standin)
 - Ollama library: [qwen3 tags](https://registry.ollama.ai/library/qwen3); [qwen3:8b model metadata](https://ollama.com/library/qwen3:8b-q8_0/blobs/d87f4a5a2f1a)
 - Ollama releases: [GitHub releases page](https://github.com/ollama/ollama/releases), read 2026-12-21. The v1.0 trackers (Releasebot, a release summary) gave a wrong date for v0.40.22 and are no longer cited
-- [Hardware Corner, RTX 3060 12GB LLM benchmarks](https://www.hardware-corner.net/gpu-llm-benchmarks/rtx-3060-12gb/)
+- Measured: `eval/results/ttft_results_20261221_200741.json`, run by Sitki with `eval/ttft_bench.py` on 2026-12-21 (section 8.3)
 - PyTorch: [torch 2.15.0 package metadata](https://simple-repository.app.cern.ch/project/torch); [Python 3.10 removal notice, 2026-09-16](https://dev-discuss.pytorch.org/t/notice-python-3-10-support-is-being-removed-from-pytorch-2-15-2-14-is-the-last-release-with-3-10-wheels/3440)
 - Qdrant: [GitHub releases page](https://github.com/qdrant/qdrant/releases) and [v1.21.0 release notes](https://github.com/qdrant/qdrant/releases/tag/v1.21.0), read 2026-12-21; [changelog](https://qdrant.tech/changelog/); [hybrid and multi-stage queries](https://qdrant.tech/documentation/search/hybrid-queries/); [how to tune hybrid search (RRF k)](https://qdrant.tech/documentation/search-tuning/how-to-tune-hybrid-search/); [full-text search and BM25](https://qdrant.tech/documentation/search/text-search/full-text-search/index.md); [server-side BM25 inference](https://qdrant.tech/documentation/inference/inference-bm25/); [security and access control](https://qdrant.tech/documentation/security); [upgrade path note](https://www.anygen.io/showcase/qdrant-github/index.html)
 - qdrant-client: [GitHub releases page](https://github.com/qdrant/qdrant-client/releases), read 2026-12-21; [1.18.0 package metadata](https://simple-repository.app.cern.ch/project/qdrant-client); [1.20.0 release record](https://www.ox.security/ox-radar/pypi/qdrant-client/); [README, local mode](https://raw.githubusercontent.com/qdrant/qdrant-client/master/README.md)
@@ -704,13 +707,13 @@ Checked 2026-12-13; Ollama, Qdrant, `qdrant-client`, PyTorch, `qwen3:8b` and `bg
 - [EmbeddingGemma-300m licence and scores](https://futureagi.com/blog/best-embedding-models-2025/)
 - Gemma 4 12B: [release, size and licence](https://modelfit.io/blog/gemma-4-12b-local-llm-16gb/); [Gemma release history](<https://en.wikipedia.org/wiki/Gemma_(language_model)>)
 
-Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.3 on 2026-12-13 with `qdrant_alias_token_test.sh` (Proposed home: `scripts/` in the repo). Qdrant's security page says only that per-collection access entries name a collection.
+Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.3 on 2026-12-13 with `qdrant_alias_token_test.sh`, committed in the repo as `deploy/checks/qdrant_alias_token_test.sh`. Qdrant's security page says only that per-collection access entries name a collection.
 
 ## Appendix A. Change history
 
 | Version | Date | Changes |
 | --- | --- | --- |
-| 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8.3 records that the 2026-12-14 TTFT run was not valid (prompt cache, model most likely on the CPU); section 8.2 stays an estimate. |
+| 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8 now rests on the valid TTFT measurement of 2026-12-21: about 1.9 s typical and 3.5 s worst case (estimates were 2.0 s and 4.1 s), 6.3 GB of VRAM in use. The 2026-12-14 run was not valid (prompt cache, model most likely on the CPU) and is recorded in 8.3. |
 | 1.0 | 2026-12-21 | Approved by Sitki on 2026-12-21. Sitki accepted every recommendation for Q2, Q3 and Q5 to Q13; each is marked decided in its section (5.2, 5.5, 6, 7, ADR-03, ADR-04, ADR-06, ADR-08, ADR-09, section 12). The DigitalOcean droplet is now called edge and the VPS app is now called the gateway, with standin-gateway.service, gateway.env and the gateway/ folder. Edge memory raised to 2 GB (C4, ADR-02). Section 8.3 points to the TTFT script. Time-sensitive facts in 1.3 were not rechecked. |
 | 0.3 | 2026-12-13 | Risk R9 tested on Qdrant 1.20.3: tokens are checked against the requested name. Worker token scoped to the public alias, three alias guards added, real-name tokens rejected (ADR-03). Retriever, ingest, 9.11, traceability, R9, R11 and sources updated. |
 | 0.2 | 2026-12-13 | Sitki's first review. Vector store changed from a flat in-memory index to Qdrant server, chosen partly for learning value (ADR-03, ADR-05, sections 3, 4, 6, 7, 9.11, 11). Topic gate below the threshold accepted (ADR-08). Embedding model and ADR-04 unchanged. New questions Q12 and Q13. |
