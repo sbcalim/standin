@@ -1,19 +1,19 @@
-# standin — Architecture v1.0
+# standin — Architecture v1.1
 
 2026-12-21 · Sitki
 
 ## 1. Introduction
 
-This version (1.0) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; Sitki should measure it before the design phase (section 8).
+This version (1.1) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The estimated time to first token is about 2.0 s for a typical prompt and about 4.1 s for the worst case, against the 5 s target; The first measurement, on 2026-12-14, was not valid and must be repeated before the design relies on these figures (section 8.3).
 
 |  |  |
 | --- | --- |
 | Document | `docs/architecture.md` |
-| Version | 1.0 |
+| Version | 1.1 |
 | Date | 2026-12-21 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-21 |
-| Inputs | `docs/requirements.md` v1.0 (tag `requirements-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
+| Status | Approved by Sitki on 2026-12-21 (v1.0); v1.1 is a fact update, approved by Sitki on 2026-12-21 |
+| Inputs | `docs/requirements.md` v1.0 (tag `req-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
 | Next documents | `docs/design/*.md` |
 
 ### 1.1 Purpose and scope
@@ -40,22 +40,23 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 | TTFT | Time to first token |
 | WAL | Write-ahead logging, a SQLite journal mode that lets readers and one writer work at the same time |
 
-### 1.3 Time-sensitive facts (checked 2026-12-13, NFR-MNT-04)
+### 1.3 Time-sensitive facts (checked 2026-12-21, NFR-MNT-04)
 
 | Item | Fact used here | Source | Confidence |
 | --- | --- | --- | --- |
-| Ollama | Latest release v0.40.22, published 2026-12-11 | Release trackers (section 13) | Secondary sources; confirm on the GitHub releases page before approval |
+| Ollama | Latest release v0.40.25, published 2026-12-19. v0.40.22 was published 2026-12-05, not 2026-12-11 as v1.0 said. The 2026-12-14 TTFT run used v0.40.19 | GitHub releases page | Primary |
 | `qwen3:8b` | 5.2 GB download, 40K context window, 36 layers, Apache 2.0; library entry last updated about 10 months ago | Ollama library | Primary |
 | PyTorch | 2.15 ships wheels for Python 3.11 to 3.15, including 3.14 | Package index metadata, PyTorch notice of 2026-09-16 | Good |
-| Qdrant server | Latest release v1.20.3, published 2026-12-01 | Qdrant changelog | Primary |
-| `qdrant-client` | 1.18.0 declares Python 3.14 support; latest release 1.20.0, published 2026-10-22 | Package metadata | Good; check 3.14 support of the pinned release |
+| Qdrant server | Latest release v1.21.0, published 2026-12-21; v1.20.4 published 2026-12-15 (one consensus fix); v1.20.3 published 2026-12-01. v1.21.0 adds `service.jwt_require_access_claim`, a separate JWT signing secret and a startup warning for ineffective JWT RBAC configs. Collections created on 1.21 roll back only to 1.20.2 or later | GitHub releases page | Primary |
+| `qdrant-client` | Latest release 1.21.0, published 2026-12-21. 1.20.1 (2026-12-11) stops decoding REST responses with orjson because of a CVE and removes the `orjson` extra. 1.18.0 declares Python 3.14 support | GitHub releases page; package metadata | Primary; check 3.14 support of the pinned release |
 | Qdrant fusion | RRF with configurable k and weights needs v1.17 or later; default k = 2; the RRF paper's 60 is k = 61 in Qdrant's formula | Qdrant documentation | Primary |
 | Qdrant access control | Read-only API key since v1.7; per-collection tokens (JWT, JSON Web Token) since v1.9 | Qdrant documentation | Primary |
 | Qwen3-Embedding-0.6B | 0.6B parameters, 1024 dimensions, 32K tokens, Apache 2.0, query-side instruction | Hugging Face model card | Primary |
-| `gemma4:12b` | About 7.6 GB at 4-bit in Ollama, Apache 2.0, released 2026-06-03 | Several 2026 guides | Secondary; check the Ollama library entry when pinning |
-| RTX 3060 prefill | Qwen3 8B Q4\_K: about 1,697 tokens/s at 4K context, 1,119 tokens/s at 16K (llama.cpp) | Hardware Corner benchmark | Secondary; section 8 asks Sitki to measure |
+| `bge-base-en-v1.5` | MIT, 768 dimensions, 512 tokens, query prefix "Represent this sentence for searching relevant passages: ", none for documents | Hugging Face model card | Primary |
+| `gemma4:12b` | About 7.6 GB at 4-bit in Ollama, Apache 2.0, released 2026-06-03 | Several 2026 guides | Secondary, not rechecked 2026-12-21; check the Ollama library entry when pinning |
+| RTX 3060 prefill | Qwen3 8B Q4\_K: about 1,697 tokens/s at 4K context, 1,119 tokens/s at 16K (llama.cpp) | Hardware Corner benchmark | Secondary, not rechecked 2026-12-21; the 2026-12-14 measurement was not valid (section 8.3) |
 
-`bge-base-en-v1.5` was not rechecked in this session; its model card must be checked when it is pinned.
+Qdrant fusion, Qdrant access control, `qwen3:8b`, PyTorch and Qwen3-Embedding-0.6B were rechecked or are "available since" facts that later releases do not undo. Pin `qdrant-client` at 1.20.1 or later and never install its `orjson` extra. Rerun `qdrant_alias_token_test.sh` before moving Qdrant to any 1.21.x release (R9).
 
 ## 2. System context
 
@@ -395,7 +396,14 @@ Sitki runs this once on the desktop, model warm, nothing else on the GPU:
 3. Record Ollama's `prompt_eval_count` and `prompt_eval_duration`, and the wall-clock time to the first streamed token.
 4. Report p50 and p95 for each size, the Ollama version and the model digest.
 
-The script is eval/ttft\_bench.py, written 2026-12-15.
+The script is eval/ttft\_bench.py.
+
+**First run, 2026-12-14 (Ollama 0.40.19, `qwen3:8b` digest `500a1f06…`): not valid.** Two faults, found 2026-12-21:
+
+- The script sent the same prompt 50 times, so Ollama served it from its prompt cache. The timed runs report 0.15 to 0.24 s to first token and up to 28,500 tokens/s prefill, which is not possible on an RTX 3060. Ollama still reported the full `prompt_eval_count`, so the script's cache warning did not fire.
+- The uncached warm-up calls ran prefill at 48 to 73 tokens/s (42 s to first token at 3,081 tokens, 119 s at 5,743), and the cached runs generated about 7 tokens/s. Both match CPU inference, not the GPU, so the model most likely ran on the CPU.
+
+The script now gives every timed run a fresh prompt and records how much of the model Ollama holds in VRAM. Before rerunning, check that `ollama ps` shows 100% GPU for `qwen3:8b`. Until a valid run exists, section 8.2 stays an estimate.
 
 ## 9. Architecture decisions
 
@@ -478,7 +486,7 @@ Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details 
 
 | Option | Verdict | Why |
 | --- | --- | --- |
-| Qdrant server | **Chosen** | Hybrid search, fusion, aliases, snapshots and per-collection access in one service; directly reusable for Project 2 |
+| Qdrant server | Latest release v1.21.0, published 2026-12-21; v1.20.4 published 2026-12-15 (one consensus fix); v1.20.3 published 2026-12-01. v1.21.0 adds `service.jwt_require_access_claim`, a separate JWT signing secret and a startup warning for ineffective JWT RBAC configs. Collections created on 1.21 roll back only to 1.20.2 or later | GitHub releases page | Primary |
 | Flat NumPy + `bm25s` | Rejected by Sitki, 2026-12-13 | Fast enough for the size, but teaches nothing about running a vector store |
 | SQLite with sqlite-vec + FTS5 | Rejected | Single file, but needs SQLite extension loading in the `uv`-managed Python 3.14 build (not verified) and offers no access control or aliases |
 | LanceDB | Rejected | An embedded columnar engine; less operational learning than a server, and no per-collection access control |
@@ -682,15 +690,16 @@ All review questions are answered. Sitki answered Q1 (topic gate) and Q4 (vector
 
 ## 13. Sources
 
-Checked 2026-12-13.
+Checked 2026-12-13; Ollama, Qdrant, `qdrant-client`, PyTorch, `qwen3:8b` and `bge-base-en-v1.5` rechecked 2026-12-21.
 
-- `docs/requirements.md` v1.0, tag `requirements-v1.0`, [github.com/sbcalim/standin](https://github.com/sbcalim/standin)
+- `docs/requirements.md` v1.0, tag `req-v1.0`, [github.com/sbcalim/standin](https://github.com/sbcalim/standin)
 - Ollama library: [qwen3 tags](https://registry.ollama.ai/library/qwen3); [qwen3:8b model metadata](https://ollama.com/library/qwen3:8b-q8_0/blobs/d87f4a5a2f1a)
-- Ollama releases: [Releasebot tracker](https://releasebot.io/updates/ollama); [Ollama 0.40.22 release summary](https://iphonewired.com/jailbreak/1200598/)
+- Ollama releases: [GitHub releases page](https://github.com/ollama/ollama/releases), read 2026-12-21. The v1.0 trackers (Releasebot, a release summary) gave a wrong date for v0.40.22 and are no longer cited
 - [Hardware Corner, RTX 3060 12GB LLM benchmarks](https://www.hardware-corner.net/gpu-llm-benchmarks/rtx-3060-12gb/)
 - PyTorch: [torch 2.15.0 package metadata](https://simple-repository.app.cern.ch/project/torch); [Python 3.10 removal notice, 2026-09-16](https://dev-discuss.pytorch.org/t/notice-python-3-10-support-is-being-removed-from-pytorch-2-15-2-14-is-the-last-release-with-3-10-wheels/3440)
-- Qdrant: [changelog](https://qdrant.tech/changelog/); [hybrid and multi-stage queries](https://qdrant.tech/documentation/search/hybrid-queries/); [how to tune hybrid search (RRF k)](https://qdrant.tech/documentation/search-tuning/how-to-tune-hybrid-search/); [full-text search and BM25](https://qdrant.tech/documentation/search/text-search/full-text-search/index.md); [server-side BM25 inference](https://qdrant.tech/documentation/inference/inference-bm25/); [security and access control](https://qdrant.tech/documentation/security); [upgrade path note](https://www.anygen.io/showcase/qdrant-github/index.html)
-- qdrant-client: [1.18.0 package metadata](https://simple-repository.app.cern.ch/project/qdrant-client); [1.20.0 release record](https://www.ox.security/ox-radar/pypi/qdrant-client/); [README, local mode](https://raw.githubusercontent.com/qdrant/qdrant-client/master/README.md)
+- Qdrant: [GitHub releases page](https://github.com/qdrant/qdrant/releases) and [v1.21.0 release notes](https://github.com/qdrant/qdrant/releases/tag/v1.21.0), read 2026-12-21; [changelog](https://qdrant.tech/changelog/); [hybrid and multi-stage queries](https://qdrant.tech/documentation/search/hybrid-queries/); [how to tune hybrid search (RRF k)](https://qdrant.tech/documentation/search-tuning/how-to-tune-hybrid-search/); [full-text search and BM25](https://qdrant.tech/documentation/search/text-search/full-text-search/index.md); [server-side BM25 inference](https://qdrant.tech/documentation/inference/inference-bm25/); [security and access control](https://qdrant.tech/documentation/security); [upgrade path note](https://www.anygen.io/showcase/qdrant-github/index.html)
+- qdrant-client: [GitHub releases page](https://github.com/qdrant/qdrant-client/releases), read 2026-12-21; [1.18.0 package metadata](https://simple-repository.app.cern.ch/project/qdrant-client); [1.20.0 release record](https://www.ox.security/ox-radar/pypi/qdrant-client/); [README, local mode](https://raw.githubusercontent.com/qdrant/qdrant-client/master/README.md)
+- [bge-base-en-v1.5 model card](https://huggingface.co/BAAI/bge-base-en-v1.5), read 2026-12-21
 - [Qwen3-Embedding-0.6B model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B); [Qwen MTEB English v2 results table](https://www.cognee.ai/best-embedding-models)
 - [EmbeddingGemma-300m licence and scores](https://futureagi.com/blog/best-embedding-models-2025/)
 - Gemma 4 12B: [release, size and licence](https://modelfit.io/blog/gemma-4-12b-local-llm-16gb/); [Gemma release history](<https://en.wikipedia.org/wiki/Gemma_(language_model)>)
@@ -701,6 +710,7 @@ Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8.3 records that the 2026-12-14 TTFT run was not valid (prompt cache, model most likely on the CPU); section 8.2 stays an estimate. |
 | 1.0 | 2026-12-21 | Approved by Sitki on 2026-12-21. Sitki accepted every recommendation for Q2, Q3 and Q5 to Q13; each is marked decided in its section (5.2, 5.5, 6, 7, ADR-03, ADR-04, ADR-06, ADR-08, ADR-09, section 12). The DigitalOcean droplet is now called edge and the VPS app is now called the gateway, with standin-gateway.service, gateway.env and the gateway/ folder. Edge memory raised to 2 GB (C4, ADR-02). Section 8.3 points to the TTFT script. Time-sensitive facts in 1.3 were not rechecked. |
 | 0.3 | 2026-12-13 | Risk R9 tested on Qdrant 1.20.3: tokens are checked against the requested name. Worker token scoped to the public alias, three alias guards added, real-name tokens rejected (ADR-03). Retriever, ingest, 9.11, traceability, R9, R11 and sources updated. |
 | 0.2 | 2026-12-13 | Sitki's first review. Vector store changed from a flat in-memory index to Qdrant server, chosen partly for learning value (ADR-03, ADR-05, sections 3, 4, 6, 7, 9.11, 11). Topic gate below the threshold accepted (ADR-08). Embedding model and ADR-04 unchanged. New questions Q12 and Q13. |
