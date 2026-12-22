@@ -2,15 +2,15 @@
 
 A personal Q&A assistant that answers visitors' questions about me, in the first person, from a curated knowledge base. Retrieval and the language model run locally on my own hardware; no hosted LLM APIs.
 
-**Status:** requirements phase. There is no code yet.
+**Status:** software design phase. The requirements and architecture are approved. There is no application code yet, only two scripts used to check design decisions: a time-to-first-token benchmark (`eval/ttft_bench.py`) and a Qdrant access-token test (`deploy/checks/`).
 
 ## Documents
 
 Written and approved in this order, each before the next:
 
 1. [Requirements](docs/requirements.md): v1.0, approved
-2. Architecture: not started
-3. Software design: not started
+2. [Architecture](docs/architecture.md): v1.1, approved
+3. Software design: in progress, 1 of 8 documents approved
 
 ## Licence
 

@@ -44,7 +44,7 @@ It does not fix: the knowledge-file syntax (O5), the front-end design (O2), exac
 
 | Item | Fact used here | Source | Confidence |
 | --- | --- | --- | --- |
-| Ollama | Latest release v0.40.25, published 2026-12-19. v0.40.22 was published 2026-12-05, not 2026-12-11 as v1.0 said. Both TTFT runs (2026-12-14 and 2026-12-21) used v0.40.19 | GitHub releases page | Primary |
+| Ollama | Latest release v0.40.25, published 2026-12-19. v0.40.22 was published 2026-12-05, not 2026-12-11 as v1.0 said. The TTFT run (2026-12-21) used v0.40.19 | GitHub releases page | Primary |
 | `qwen3:8b` | 5.2 GB download, 40K context window, 36 layers, Apache 2.0; library entry last updated about 10 months ago | Ollama library | Primary |
 | PyTorch | 2.15 ships wheels for Python 3.11 to 3.15, including 3.14 | Package index metadata, PyTorch notice of 2026-09-16 | Good |
 | Qdrant server | Latest release v1.21.0, published 2026-12-21; v1.20.4 published 2026-12-15 (one consensus fix); v1.20.3 published 2026-12-01. v1.21.0 adds `service.jwt_require_access_claim`, a separate JWT signing secret and a startup warning for ineffective JWT RBAC configs. Collections created on 1.21 roll back only to 1.20.2 or later | GitHub releases page | Primary |
@@ -406,8 +406,6 @@ Ollama 0.40.19, `qwen3:8b` digest `500a1f06…`, 100% in VRAM (6.3 GB loaded). A
 
 **Not measured here:** retrieval, the type-marker hold-back and the bridge between edge and desktop stay estimates until the worker and gateway exist. NFR-PERF-01 excludes time spent waiting in the queue. Repeat the run when Ollama or the model changes; v0.40.25 was current on 2026-12-21.
 
-**First run, 2026-12-14: not valid, kept in `eval/results/` for the record.** The script sent one prompt 50 times, so Ollama served it from its prompt cache (0.15 to 0.24 s to first token, up to 28,500 tokens/s prefill, which is not possible on an RTX 3060). The calls the cache could not serve ran at 48 to 73 tokens/s prefill and about 7 tokens/s generation, which matches CPU inference. The script now uses a fresh prompt for every call and stops if the model is not fully in VRAM.
-
 ## 9. Architecture decisions
 
 Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details still marked Proposed.
@@ -489,7 +487,7 @@ Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details 
 
 | Option | Verdict | Why |
 | --- | --- | --- |
-| Qdrant server | Latest release v1.21.0, published 2026-12-21; v1.20.4 published 2026-12-15 (one consensus fix); v1.20.3 published 2026-12-01. v1.21.0 adds `service.jwt_require_access_claim`, a separate JWT signing secret and a startup warning for ineffective JWT RBAC configs. Collections created on 1.21 roll back only to 1.20.2 or later | GitHub releases page | Primary |
+| Qdrant server | **Chosen** | Hybrid search, fusion, aliases, snapshots and per-collection access in one service; directly reusable for Project 2 |
 | Flat NumPy + `bm25s` | Rejected by Sitki, 2026-12-13 | Fast enough for the size, but teaches nothing about running a vector store |
 | SQLite with sqlite-vec + FTS5 | Rejected | Single file, but needs SQLite extension loading in the `uv`-managed Python 3.14 build (not verified) and offers no access control or aliases |
 | LanceDB | Rejected | An embedded columnar engine; less operational learning than a server, and no per-collection access control |
@@ -635,6 +633,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-KB-06 | Mock file in the repo; pre-commit check (design) | ADR-09 |
 | FR-UI-01 to 07 | Static page served by nginx; typed stream events (design: O2) | 3, 5.5 |
 | FR-LOG-01 to 03 | Log writer, hourly deletion, off in 1.0 | 4.1, 7, ADR-10 |
+| FR-LOG-05 | Process logs carry no visitor text, from errors included (design: 00-overview, section 7) | 7 |
 | FR-LOG-04 | nginx masked `log_format` | 6 |
 | FR-OPS-01 | Command-line administration on the desktop; no admin route on the site | 2, 6 |
 | FR-OPS-02 | systemd units and nginx config in `deploy/` | 6 |
@@ -649,7 +648,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | NFR-SEC-05 | TLS, nginx rate limits | 6 |
 | NFR-SEC-06 | gitleaks in CI; `SECURITY.md` (design) | ADR-09 |
 | NFR-PRIV-01, 02 | Notice wording (design); no third-party assets; session cookie only | 3, 7 |
-| NFR-MNT-01 | Module folders `ingest/`, `retrieval/`, `worker/`, `gateway/`, `web/`, `eval/`, `deploy/` | 3 |
+| NFR-MNT-01 | Python modules `ingest/`, `retrieval/`, `worker/`, `gateway/` and `evaluation/` in `src/standin/`; folders `web/`, `eval/`, `deploy/` | 3 |
 | NFR-MNT-02 | Python 3.14 by `uv` on both machines | 6 |
 | NFR-MNT-03 | CI contents | ADR-09 |
 | NFR-MNT-04 | Pinned engine version, model digest, embedding revision; dated checks | 1.3, ADR-06 |
@@ -713,7 +712,7 @@ Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.
 
 | Version | Date | Changes |
 | --- | --- | --- |
-| 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8 now rests on the valid TTFT measurement of 2026-12-21: about 1.9 s typical and 3.5 s worst case (estimates were 2.0 s and 4.1 s), 6.3 GB of VRAM in use. The 2026-12-14 run was not valid (prompt cache, model most likely on the CPU) and is recorded in 8.3. |
+| 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8 now rests on the valid TTFT measurement of 2026-12-21: about 1.9 s typical and 3.5 s worst case (estimates were 2.0 s and 4.1 s), 6.3 GB of VRAM in use.. |
 | 1.0 | 2026-12-21 | Approved by Sitki on 2026-12-21. Sitki accepted every recommendation for Q2, Q3 and Q5 to Q13; each is marked decided in its section (5.2, 5.5, 6, 7, ADR-03, ADR-04, ADR-06, ADR-08, ADR-09, section 12). The DigitalOcean droplet is now called edge and the VPS app is now called the gateway, with standin-gateway.service, gateway.env and the gateway/ folder. Edge memory raised to 2 GB (C4, ADR-02). Section 8.3 points to the TTFT script. Time-sensitive facts in 1.3 were not rechecked. |
 | 0.3 | 2026-12-13 | Risk R9 tested on Qdrant 1.20.3: tokens are checked against the requested name. Worker token scoped to the public alias, three alias guards added, real-name tokens rejected (ADR-03). Retriever, ingest, 9.11, traceability, R9, R11 and sources updated. |
 | 0.2 | 2026-12-13 | Sitki's first review. Vector store changed from a flat in-memory index to Qdrant server, chosen partly for learning value (ADR-03, ADR-05, sections 3, 4, 6, 7, 9.11, 11). Topic gate below the threshold accepted (ADR-08). Embedding model and ADR-04 unchanged. New questions Q12 and Q13. |

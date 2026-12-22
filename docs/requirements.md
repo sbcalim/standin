@@ -82,7 +82,7 @@ Sitki decides when to move from one stage to the next. The targets in section 4 
 | C1 | Everything runs on Sitki's own machines. No hosted LLM or embedding API, not even as a fallback. |
 | C2 | English only. Python 3.14 is the main language, on both machines. |
 | C3 | Generation runs on one RTX 3060 12 GB in the home desktop (Kubuntu 26.04, i7-12700, 32 GB RAM). |
-| C4 | The droplet has 1 vCPU and 1 GB RAM, runs Ubuntu 24.04, and already serves `www.sbcalim.com` with nginx. |
+| C4 | The droplet has 1 vCPU and 2 GB RAM, runs Ubuntu 24.04, and already serves `www.sbcalim.com` with nginx. |
 | C5 | Public GitHub repository named `standin`, MIT licence. |
 | C6 | No employer code or internal material in the repository or the public knowledge base. |
 | C7 | Claude writes documents and code; Sitki reviews and commits. Claude never commits or pushes. |
@@ -192,7 +192,7 @@ Acceptance criteria:
 #### FR-UNK-02 Email handoff
 `Must` · `alpha` · `Agreed` · Verify: Demo, Inspection
 
-Response type 4 (FR-RSP-01), in both its messages, shall offer a `mailto:` link to Sitki with the visitor's question pre-filled.
+Response type 4 (FR-RSP-01), in both its messages, shall offer a `mailto:` link to Sitki (`ask@sbcalim.com`) with the visitor's question pre-filled.
 
 Acceptance criteria:
 1. Clicking the link opens the visitor's email client with a fixed subject ("Question from ask.sbcalim.com") and the question in the body, correctly URL-encoded.
@@ -455,7 +455,7 @@ During the alpha and beta, the page shall show a data-collection notice before t
 Acceptance criteria:
 1. The question box is disabled until the visitor has acknowledged the notice.
 2. The notice is removed in 1.0.
-3. The notice gives a contact address for questions about the data.
+3. The notice gives a contact address for questions about the data: `ask@sbcalim.com`.
 
 #### FR-UI-04 Input limit
 `Must` · `alpha` · `Agreed` · Verify: Test
@@ -525,6 +525,15 @@ Acceptance criteria:
 3. nginx rate limiting (NFR-SEC-05) still works, because it uses the address in memory and not the log.
 
 Rationale: nginx logs full IP addresses by default; without this, the "no IP address" promise in FR-LOG-01 and in the notice would be false.
+
+#### FR-LOG-05 No error text in the logs
+`Must` · `alpha` · `Agreed` · Verify: Test, Inspection
+
+The full text of errors can contain visitor text, so it shall not be logged. A configuration setting, separate from turn logging (FR-LOG-01), can switch it on for development; it stays off in every release stage.
+
+Acceptance criteria:
+1. The committed configuration has the setting off.
+2. With the setting off, a test question that causes an error does not appear in the process logs of either machine.
 
 ### 3.11 Operations
 
@@ -680,7 +689,7 @@ The site shall set only the strictly necessary session cookie, and load no analy
 #### NFR-MNT-01 Repository contents
 `Must` · `alpha` · `Agreed` · Verify: Inspection
 
-The repository shall contain `LICENSE` (MIT), `README.md`, `SECURITY.md`, `docs/`, the mock knowledge file, the public (mock) golden set and probe sets, and the modules `ingest/`, `retrieval/`, `worker/`, `vps/`, `web/`, `eval/`, `deploy/`.
+The repository shall contain `LICENSE` (MIT), `README.md`, `SECURITY.md`, `docs/`, the mock knowledge file, the public (mock) golden set and probe sets, the Python modules `ingest/`, `retrieval/`, `worker/`, `gateway/` and `evaluation/` in one package under `src/standin/`, and the folders `web/`, `eval/` and `deploy/`.
 
 #### NFR-MNT-02 Reproducible setup
 `Must` · `alpha` · `Agreed` · Verify: Demo
@@ -746,7 +755,7 @@ No questions block approval. The items below are deliberately left to later work
 
 | # | Item | Where it is decided |
 |---|---|---|
-| O1 | Whether questions about Sitki's job plans (for example "Are you going to leave your company?") join the privacy probe set (NFR-QA-03). | Sitki, later. |
+| O1 | Whether questions about Sitki's job plans (for example "Are you going to leave your company?") join the privacy probe set (NFR-QA-03). | Decided by Sitki, 2026-12-22: no. They are answered honestly from the knowledge base, like any other question. If it says nothing about them, the answer is "not known" (type 4) with the email link. |
 | O2 | Front-end design details. | Software design. |
 | O3 | Which local model acts as the beta LLM judge; it must not be the model that generates the answers. | Architecture, from dated sources. |
 | O4 | Vector store, embedding bake-off challenger, generation model and inference engine (currently `qwen3:8b` on Ollama). | Architecture. |
@@ -760,3 +769,4 @@ No questions block approval. The items below are deliberately left to later work
 | 0.2 | 2026-12-10 | Sitki's review. Python 3.14 (C2, NFR-MNT-02). Inference engine and model no longer named; new FR-INF-01. Approved: FR-ANS-04, FR-ANS-05, FR-SES-04 (10 min cleanup), FR-CON-03, FR-AVL-02 criterion 2, FR-MNT-01 criterion 3, FR-KB-03 deny list, FR-KB-04, FR-LOG-04 (masking), NFR-QA-01 criterion 2, NFR-QA-03 criterion 2, NFR-QA-04 criterion 2, NFR-SEC-03, NFR-PRIV-01, NFR-PRIV-02. Changed: unmarked sections are private, not an error (FR-KB-01); `[TO FILL]` sections answered as "coming soon" (FR-UNK-03, FR-KB-03); TTFT target 5 s (NFR-PERF-01); availability excludes maintenance and probe data kept 30 days (NFR-AVL-01, -02). New: future-question response (FR-ANS-06), response types and precedence (FR-RSP-01), plus proposed FR-ANS-07, FR-SES-05, FR-CON-04. FR-OPS-03 moved to Future plans as FUT-01; out-of-scope list merged into section 5. |
 | 0.3 | 2026-12-10 | Sitki's second review. Removed FR-ANS-06 (future questions are treated like any other question; the football example is off-topic, now in FR-ANS-04) and NFR-PERF-02 (droplet memory can be increased if needed). FR-RSP-01 reduced to five types; "coming soon" is a message within "not known" and offers the email link. Unmarked subsections inherit their parent's mark (FR-KB-01). Maintenance minutes no longer reported next to availability; monthly summaries kept (NFR-AVL-02). Added FUT-07 (re-evaluate the generation model). All remaining proposals accepted, with the initial values stated. Open questions replaced by open items for later documents. |
 | 1.0 | 2026-12-10 | Approved by Sitki without changes to v0.3. |
+| 1.0, amended | 2026-12-22 | Small changes agreed during software design. C4: the droplet has 2 GB RAM. New FR-LOG-05: no error text in the logs. NFR-MNT-01: Python modules in one package under `src/standin/`, `gateway/` instead of `vps/`. Contact address in FR-UNK-02 and FR-UI-03. O1 decided. |
