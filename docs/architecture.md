@@ -196,7 +196,7 @@ flowchart LR
 
 ### 4.3 Ingest
 
-A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → create new public and private collections for this build and upload the points → run the collection check → move the aliases to the new build, run the alias guards (ADR-03) and take a snapshot → print the sections that became private by default (FR-KB-01 criterion 4). If any step fails, the aliases stay on the previous build.
+A one-shot pipeline: parse the knowledge file and resolve visibility by inheritance (FR-KB-01) → strip editor notes → mark `[TO FILL]` placeholders → check public sections against the deny list and wait for Sitki's confirmation of each warning (FR-KB-03) → chunk on headings and Q&A pairs, at most about 350 tokens counted with the embedding model's tokenizer, heading path prefixed → embed → create new public and private collections for this build and upload the points → run the collection check → take a snapshot → move the aliases to the new build and run the alias guards (ADR-03) → print the sections that became private by default (FR-KB-01 criterion 4). If any step fails, the aliases stay on the previous build.
 
 ## 5. Runtime views
 
@@ -463,7 +463,7 @@ Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details 
 - **Points:** a named dense vector `dense` (768 dimensions, cosine, from the ADR-04 embedding model), the BM25 representation computed by Qdrant (ADR-05), and a payload with chunk ID, section ID, heading path, text, visibility, placeholder flag, build ID and embedding model ID.
 - **Access control:** Qdrant runs with an admin API key and per-collection tokens enabled (`jwt_rbac`). Only ingest holds the admin key. The worker holds a read-only token scoped to the alias name `standin_public`, so it cannot write, and cannot read any other collection or alias (FR-KB-02 criterion 3, FR-KB-05). The guards below cover the one case Qdrant does not: the public alias itself pointing at a private collection.
 - **Build ID:** content hash plus timestamp, in the collection name and every payload, reported in `hello`, logs and reports (FR-KB-04).
-- **Snapshots:** ingest takes one after each successful build; with the previous build kept, that is also the rollback path.
+- **Snapshots:** ingest takes one of each new build before the alias switch; with the previous build kept, that is also the rollback path.
 - **Telemetry:** Qdrant's anonymous usage reporting is switched off (Proposed; the config key is confirmed in the design).
 
 **Token scope through aliases (tested 2026-12-13 on Qdrant 1.20.3):** Qdrant checks a token against the name in the request, not against the collection an alias points to. Qdrant's documentation does not state this, so the test script stays in the repo as a regression test and is rerun after every Qdrant upgrade.

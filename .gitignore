@@ -16,3 +16,9 @@ build/
 .vscode/
 .idea/
 .DS_Store
+
+# Private knowledge files (docs/design/01, section 3)
+knowledge.md
+deny.txt
+deny-confirmed.json
+config/local.toml

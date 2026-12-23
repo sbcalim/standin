@@ -10,8 +10,9 @@ Written and approved in this order, each before the next:
 
 1. [Requirements](docs/requirements.md): v1.0, approved
 2. [Architecture](docs/architecture.md): v1.1, approved
-3. Software design: in progress, 1 of 8 documents approved
+3. Software design: in progress, 2 of 8 documents approved
    - [00 Overview](docs/design/00-overview.md): v1.0, approved
+   - [01 Knowledge and ingest](docs/design/01-knowledge-and-ingest.md): v1.0, approved
 
 ## Licence
 

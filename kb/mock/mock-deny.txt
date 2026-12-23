@@ -1,0 +1,4 @@
+# One term per line. A trailing * also matches longer words.
+budget*
+salary
+home address

@@ -281,7 +281,7 @@ Four commands start everything. Their options are fixed in the document named in
 | `standin-gateway availability` | By hand: monthly report (NFR-AVL-02) | `04-gateway.md` |
 | `standin-worker run` | systemd, desktop | `03-worker.md` |
 | `standin-worker maintenance on`, `off`, `status` | By hand | `03-worker.md` |
-| `standin-ingest build` | By hand | `01-knowledge-and-ingest.md` |
+| `standin-ingest build`, `rollback` | By hand | `01-knowledge-and-ingest.md` |
 | `standin-eval` | By hand and in CI | `06-eval-and-ci.md` |
 
 **Two kinds of failure.** A problem that a restart cannot fix ends the process with exit code 78, and the systemd units list 78 under `RestartPreventExitStatus`. Without that, a typing error in the settings would restart forever.
