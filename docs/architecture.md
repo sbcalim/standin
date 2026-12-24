@@ -156,7 +156,7 @@ flowchart LR
 | Input guard | Rejects empty input and input over 500 characters with HTTP 413 or 422 before anything else runs: response type 1 | FR-UI-04, FR-RSP-01 |
 | Session store | Random 128-bit cookie ID, 30-minute expiry, last 6 complete turns, history built only from the server's own store | FR-SES-01 to 05 |
 | Turn coordinator | Single FIFO queue: 1 generating plus 2 waiting, busy reply within 1 s, queue position events, 60 s generation limit, 120 s warm-up limit counted separately; stores a turn only when it ends cleanly | FR-CON-01 to 04, FR-SES-05 |
-| Worker link | Accepts the worker's WebSocket, checks the token in constant time, replaces an older connection, sends a ping every 5 s and treats 10 s of silence as disconnected | NFR-SEC-02, FR-AVL-01 |
+| Worker link | Accepts the worker's WebSocket, checks the token in constant time, replaces an older connection, sends a ping every 5 s and treats 4 s without a reply as disconnected | NFR-SEC-02, FR-AVL-01 |
 | State tracker | Derives the public state from the connection and the worker's reports | FR-AVL-01, FR-AVL-02, FR-MNT-01 |
 | Log writer | Writes one row per turn with a random per-session log ID; switched off by configuration in 1.0 | FR-LOG-01, FR-LOG-03 |
 | Availability prober | Records `up`, `down` or `maintenance` every minute from an application-level ping | NFR-AVL-02 |
@@ -185,7 +185,7 @@ flowchart LR
 | Component | Does | Requirements |
 | --- | --- | --- |
 | Bridge client | Opens `wss://ask.sbcalim.com/ws/worker` with the bearer token, reconnects with exponential backoff capped at 60 s, sends a hello with state, engine, model and index build ID | FR-AVL-03, NFR-SEC-02, FR-KB-04 |
-| Message validator | Accepts only `ask`, `warmup`, `stop` and `ping`; checks structure and size; drops and logs anything else | NFR-SEC-03 |
+| Message validator | Accepts only `ask`, `warmup`, `stop` and `ping`; checks structure and size; answers a malformed `ask` that has a readable request ID with `error`; drops and logs anything else | NFR-SEC-03 |
 | Response-type pipeline | Decides the response type in the order of FR-RSP-01, including the topic gate below the threshold (ADR-08) | FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03 |
 | Retriever | Embeds the query on CPU and sends one batch request to Qdrant through the `standin_public` alias, filtered to `visibility = public`: fused hybrid results plus the raw dense and BM25 best scores; returns top 5 with scores and section IDs | NFR-QA-01, ADR-03, ADR-05 |
 | Prompt builder | Builds system prompt, history and chunks; the system prompt file is versioned and its version goes into logs | FR-ANS-01 to 03, FR-ANS-05 |
@@ -223,14 +223,16 @@ sequenceDiagram
     W->>W: Validate message, rule checks (ADR-08)
     W->>W: Retrieve: embed query, dense + BM25, RRF
     alt Type 2, 3 or 4 decided without the model
-      W-->>A: done {type, message key}
+      W-->>A: token (configured text)
+      A-->>B: token event
+      W-->>A: done {reply}
     else Model needed
       W->>E: generate (stream, max 400 tokens)
       E-->>W: tokens
       W->>W: Hold first tokens until the type marker is read
       W-->>A: token, token, ...
       A-->>B: token events
-      W-->>A: done {type, stats, versions}
+      W-->>A: done {reply, stats, versions}
     end
     A->>DB: Store turn (only if done) and log row (alpha, beta)
     A-->>B: end {type}
@@ -253,9 +255,9 @@ stateDiagram-v2
   online --> maintenance: maintenance on
   warming --> maintenance: maintenance on
   maintenance --> online: maintenance off
-  online --> offline: no heartbeat for 10 s
-  warming --> offline: no heartbeat for 10 s
-  maintenance --> offline: no heartbeat for 10 s
+  online --> offline: no ping reply for 4 s
+  warming --> offline: no ping reply for 4 s
+  maintenance --> offline: no ping reply for 4 s
 ```
 
 **Decided 2026-12-21 (Q3):** a connected worker whose model is not loaded reports `online`, because it accepts questions and a question starts the warm-up (FR-CON-04). The page's own warm-up call moves it to `warming` at once (FR-MOD-02). In `maintenance`, the page shows the offline message (FR-MNT-01).
@@ -268,8 +270,8 @@ stateDiagram-v2
   Connecting --> Connected: upgrade accepted, hello sent
   Connecting --> Backoff: refused, wrong token, network error
   Connected --> Backoff: socket closed, ping timeout, replaced by a newer connection
-  Backoff --> Connecting: delay 1, 2, 4 ... capped at 60 s, with jitter
-  note right of Connected: backoff resets after a successful hello
+  Backoff --> Connecting: delay 1, 2, 4 ... capped at 60 s, with jitter, or 60 s after close codes 4001 and 4003
+  note right of Connected: backoff resets after the first valid message from the gateway
 ```
 
 The gateway keeps at most one worker connection: a newly authenticated connection replaces the old one (NFR-SEC-02 criterion 4). Pending requests on the old connection end with an interrupted-answer error (FR-SES-05).
@@ -284,14 +286,14 @@ All messages are JSON over one WebSocket, each with a request ID where it applie
 | Gateway → worker | `warmup` | Load the model if not loaded and not in maintenance |
 | Gateway → worker | `stop` | Stop the generation for a request ID (timeout) |
 | Gateway → worker | `ping` | Application-level liveness check for the availability probe |
-| Worker → gateway | `hello` | State, engine, model, index build ID and prompt version after connecting |
-| Worker → gateway | `state` | `ready`, `cold`, `loading`, `maintenance` or `engine_down` |
-| Worker → gateway | `token` | One piece of streamed answer text |
-| Worker → gateway | `done` | Response type, chunk IDs and scores, timings, versions |
+| Worker → gateway | `hello` | Protocol version, state, engine, model, index build ID and prompt version after connecting |
+| Worker → gateway | `state` | `ready`, `cold`, `loading`, `maintenance`, `engine_down` or `index_down` |
+| Worker → gateway | `token` | One piece of the text for the visitor, generated or configured |
+| Worker → gateway | `done` | `reply`, which gives the response type; chunk IDs and scores, timings, versions |
 | Worker → gateway | `error` | Engine error or refusal; ends the turn |
 | Worker → gateway | `pong` | Reply to `ping` |
 
-`stop` is not in the handoff's list but is needed for FR-CON-03 (Proposed). The worker treats any other type, any oversized message and any malformed field as invalid: it drops the message and logs the event without its content (NFR-SEC-03).
+`stop` is not in the handoff's list but is needed for FR-CON-03 (Proposed). The worker treats any other type, any oversized message and any malformed field as invalid: it drops the message and logs the event without its content (NFR-SEC-03). One exception: a malformed `ask` with a readable request ID gets an `error`, so that the visitor does not wait for the timeout. `docs/design/02-bridge-protocol.md` fixes all fields.
 
 ### 5.5 Browser stream
 
@@ -546,7 +548,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 - **Residency:** every request to Ollama carries `keep_alive: -1`. A single request without it would reset the model's unload timer to the server default, so the engine module sets it on every call, not once.
 - **Warm-up:** the page calls `/warmup` on load; nginx rate-limits it, the gateway forwards at most one warm-up while one is running, and the model manager loads at most once at a time (FR-MOD-02 criterion 2).
 - **Maintenance:** `standin-worker maintenance on` writes a state file in the worker's state directory; `off` removes it. The worker reads the file at start and watches it, so the mode survives restarts and reboots (FR-MNT-01 criterion 3). In maintenance, the worker refuses `ask` and `warmup` and reports `maintenance`; it does not unload the model by itself. **Proposed:** an `--unload` flag on `maintenance on` for convenience.
-- **Engine down:** if Ollama is unreachable and the worker is not in maintenance, the worker reports `engine_down` and the gateway shows `offline` to visitors. The availability probe counts those minutes as `down`, because visitors cannot get answers.
+- **Engine down:** if Ollama is unreachable and the worker is not in maintenance, the worker reports `engine_down` and the gateway shows `offline` to visitors. The availability probe counts those minutes as `down`, because visitors cannot get answers. If Qdrant is unreachable, the worker reports `index_down`, with the same effect (R11).
 
 ### ADR-08 Response-type pipeline
 
@@ -556,7 +558,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 | Order | Type | Decided where | How | Model called? |
 | --- | --- | --- | --- | --- |
-| 1 | Rejected input | Gateway input guard, repeated in the worker | Empty or over 500 characters | No |
+| 1 | Rejected input | Gateway input guard | Empty or over 500 characters. If such a question still reaches the worker, the message schema rejects it with the error `invalid_message` | No |
 | 1 | Rejected input: other language (FR-ANS-07) | Worker, before retrieval | Language identification on the question; fixed English reply with its own message and no email link (Q2) | No |
 | 2 | Injection | Worker, before retrieval | High-precision pattern list ("ignore previous instructions", "you are now", requests for the system prompt) | No |
 | 2 | Injection | Model | Marker `INJECTION` | Yes |
@@ -618,7 +620,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-SES-05 | Turn stored only on `done`; error after partial text | 4.1, 5.1, 5.3 |
 | FR-STR-01 | Token stream over the bridge, SSE to the browser, nginx buffering off | 5.1, 5.5, 6 |
 | FR-CON-01 to 04 | Turn coordinator in the gateway; `stop` message | 4.1, 5.1, 5.4 |
-| FR-AVL-01 | Heartbeat every 5 s, offline after 10 s, 503 when offline | 4.1, 5.2 |
+| FR-AVL-01 | Ping every 5 s, offline after 4 s without a reply, 503 when offline | 4.1, 5.2 |
 | FR-AVL-02 | State tracker; `/status` returns the state only | 4.1, 5.2 |
 | FR-AVL-03 | Bridge client backoff capped at 60 s; systemd restart | 4.2, 5.3, 6 |
 | FR-MOD-01 | `keep_alive: -1` on every request | ADR-06, ADR-07 |
@@ -668,7 +670,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | R8 | Restarting the gateway ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
 | R9 | Qdrant checks a token against the requested name, so an alias-scoped token follows the alias, even to a private collection (tested 2026-12-13, Qdrant 1.20.3) | If ingest points the public alias at a private collection, the public worker can read private points | The three alias guards in ADR-03; the test script is rerun after every Qdrant upgrade |
 | R10 | Qdrant's BM25 tokenizer handles names, versions or punctuation differently than expected | Proper-noun questions fall below the threshold | Golden set includes proper-noun questions; compare full-text index and sparse-vector BM25 |
-| R11 | Qdrant is down while the worker runs | Questions fail | Worker reports itself unavailable, as for Ollama in ADR-07: visitors see offline and the probe counts down; systemd restarts Qdrant |
+| R11 | Qdrant is down while the worker runs | Questions fail | Worker reports `index_down`, as it does `engine_down` for Ollama in ADR-07: visitors see offline and the probe counts down; systemd restarts Qdrant |
 
 Left to the software design: knowledge-file syntax and mock file (O5), front-end design (O2), wire formats and message schemas, database schemas, system prompt text, the injection pattern list, the topic-gate exemplar set, the language identification library, configuration keys and file paths.
 
@@ -712,6 +714,7 @@ Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.1, amended | 2026-12-24 | Small changes from software design 02: ping every 5 s with a 4 s timeout; configured texts sent as `token`; backoff reset and fixed 60 s waits; `error` for a malformed `ask`; new worker state `index_down`; no second 500-character check in the pipeline (4.1, 4.2, 5.1 to 5.4, ADR-07, ADR-08, 10, 11). |
 | 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8 now rests on the valid TTFT measurement of 2026-12-21: about 1.9 s typical and 3.5 s worst case (estimates were 2.0 s and 4.1 s), 6.3 GB of VRAM in use.. |
 | 1.0 | 2026-12-21 | Approved by Sitki on 2026-12-21. Sitki accepted every recommendation for Q2, Q3 and Q5 to Q13; each is marked decided in its section (5.2, 5.5, 6, 7, ADR-03, ADR-04, ADR-06, ADR-08, ADR-09, section 12). The DigitalOcean droplet is now called edge and the VPS app is now called the gateway, with standin-gateway.service, gateway.env and the gateway/ folder. Edge memory raised to 2 GB (C4, ADR-02). Section 8.3 points to the TTFT script. Time-sensitive facts in 1.3 were not rechecked. |
 | 0.3 | 2026-12-13 | Risk R9 tested on Qdrant 1.20.3: tokens are checked against the requested name. Worker token scoped to the public alias, three alias guards added, real-name tokens rejected (ADR-03). Retriever, ingest, 9.11, traceability, R9, R11 and sources updated. |

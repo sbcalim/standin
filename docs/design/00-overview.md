@@ -193,6 +193,7 @@ error_text_logging = false   # stays off (section 7.2)
 4. An unknown key, a missing key or a wrong type stops the process with exit code 78 and names the key. **Tested** with a misspelt key.
 5. Settings are read once at start and cannot change while running. A change needs a restart.
 6. Each process logs a short hash of its merged settings at start. Evaluation reports store the same hash, so a result can be matched to its settings.
+7. Decided 2026-12-23 (document 02, Q6): the field lengths and message sizes of the bridge protocol are constants in `protocol/`, not settings. They are part of the protocol version, and both machines must have the same values.
 
 | Secret | In file | Read by |
 | --- | --- | --- |
@@ -377,3 +378,4 @@ Sitki answered every question on 2026-12-22. The checks below are still open.
 | --- | --- | --- |
 | 0.1 | 2026-12-21 | First draft. Layout, configuration and type checking decided by Sitki; R4 checked in Claude’s workspace. 2026-12-22: Q1 to Q5 answered; section 7 rewritten, with two separate logging settings; Q6 added. |
 | 1.0 | 2026-12-22 | Approved by Sitki. Q6 answered, contact address added, and the pyproject.toml block in section 5 completed so that it can be used as it stands. |
+| 1.0, amended | 2026-12-24 | Section 6, rule 7: protocol sizes are constants in code, from software design 02. |
