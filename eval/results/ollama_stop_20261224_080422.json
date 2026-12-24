@@ -1,0 +1,44 @@
+{
+  "created": "2026-12-24T08:04:22.627795+00:00",
+  "ollama_version": "0.40.19",
+  "model": "qwen3:8b",
+  "idle_gpu_percent": 0,
+  "baseline_first_token_s": 0.048391427990281954,
+  "control": {
+    "seconds": 24.95945666800253,
+    "tokens": 1500,
+    "gpu_percent": 98
+  },
+  "cancel": {
+    "during the answer": {
+      "gpu_busy_s": [
+        0.25473267200868577,
+        0.25278681301278993,
+        0.2524882309953682
+      ],
+      "next_first_token_s": [
+        0.07795482300571166,
+        0.07726101600565016,
+        0.0770991530152969
+      ],
+      "stops": true
+    },
+    "while reading the prompt": {
+      "gpu_busy_s": [
+        1.4641640709887724,
+        1.5892352030205075,
+        1.588344665011391
+      ],
+      "next_first_token_s": [
+        1.5317028620047495,
+        1.4244805090129375,
+        1.419573120016139
+      ],
+      "stops": true
+    }
+  },
+  "too_long": {
+    "status": 400,
+    "refused": true
+  }
+}
