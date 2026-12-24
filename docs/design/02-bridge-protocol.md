@@ -9,10 +9,10 @@ The gateway and the worker exchange ten strictly checked JSON messages over one 
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/02-bridge-protocol.md` |
-| Version | 1.0 |
+| Version | 1.1 |
 | Date | 2026-12-24 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-24 |
+| Status | Approved by Sitki on 2026-12-24; v1.1 holds the changes from document 03, approved by Sitki on the same day |
 | Inputs | `docs/requirements.md` v1.0, `docs/architecture.md` v1.1, design documents 00 and 01 v1.0 |
 | Next document | `docs/design/03-worker.md` |
 
@@ -64,7 +64,7 @@ The messages of a short turn, with the mock person of document 01:
 - The worker cancels the generation and sends `error` with the kind `stopped`. It starts a new `ask` only when the cancelled one has ended.
 - The gateway drops well-formed messages whose request ID is not the open turn. The worker ignores a `stop` for a turn that is not running.
 
-**Tested:** `stop` in the middle of an answer cancelled it, and its late `token` and `error` messages were dropped. With a stuck worker and a second question waiting, the first visitor got the timeout error and the second an answer (FR-CON-03 criterion 1). Whether Ollama really stops generating is not tested yet (R5, `03-worker.md`).
+**Tested:** `stop` in the middle of an answer cancelled it, and its late `token` and `error` messages were dropped. With a stuck worker and a second question waiting, the first visitor got the timeout error and the second an answer (FR-CON-03 criterion 1). Ollama really stops generating: measured on the desktop on 2026-12-24 (R5, `03-worker.md`).
 
 ## 3. Messages
 
@@ -98,7 +98,7 @@ Each message is one flat JSON object in one WebSocket text frame. The field `typ
 | `done` | `id`, `reply` | How the turn ended; see below |
 |  | `chunks` | 0 to 5 objects with the chunk `id` and its fused `score`, best first |
 |  | `best_dense`, `best_bm25` | The raw scores that the thresholds use (ADR-05); `null` without retrieval |
-|  | `timings` | `retrieval_ms`, `first_token_ms`, `total_ms`, `prompt_tokens`, `output_tokens`; `null` where the step did not run |
+|  | `timings` | `retrieval_ms`, `first_token_ms`, `total_ms`, `prompt_tokens`, `output_tokens`; `null` where the step did not run. `output_tokens` is also `null` when the worker cancelled the model |
 |  | `build_id` | The build that this turn used |
 |  | `engine_version` | `null` if the model was not called |
 | `error` | `id`, `kind` | Kind from section 8 |
@@ -342,7 +342,7 @@ These follow from this document and were made with its approval on 2026-12-24.
 ### Open checks
 
 - [ ] The connection through nginx with TLS: pings, close codes and the 256 KiB `ask` (`07-deploy.md`).
-- [ ] Ollama stops generating after `stop` (R5, `03-worker.md`).
+- [x] Ollama stops generating after `stop` (R5, `03-worker.md`).
 
 ## 11. Tests and traceability
 
@@ -374,6 +374,7 @@ Unit tests cover the schemas; the rest runs end to end over a real WebSocket on 
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.1 | 2026-12-24 | Changes from software design 03: `output_tokens` can be `null` after a cancelled model, and the check of `stop` with Ollama is done. The messages are unchanged, so the protocol version stays 1. |
 | 1.0 | 2026-12-24 | Approved by Sitki. The architecture and document 00 now contain the changes of section 10. The diagram check is done. |
 | 0.2 | 2026-12-23 | Q5 to Q7 answered. After a version mismatch the worker retries every 60 s instead of exiting with code 78, so FR-AVL-03 needs no exception. |
 | 0.1 | 2026-12-23 | First draft. Q1 to Q4 answered by Sitki before writing. |

@@ -57,6 +57,10 @@ I rewrote the GrowBus retry logic. Message loss fell from 2% to 0.1%, and grower
 
 I don't share project budgets here. Please email me if you have a question about GrowBus.
 
+### Q: Are you an AI or the real person? `[fixed #qa-ai]`
+
+You are talking to an AI assistant that answers on Mira's behalf. It can make mistakes. You can reach the real Mira by email.
+
 ### Q: What salary do you expect? `[private]`
 
 [TO FILL]

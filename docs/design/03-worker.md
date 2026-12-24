@@ -9,14 +9,14 @@ The worker turns one question into one reply. Fixed rules decide first, the mode
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/03-worker.md` |
-| Version | 0.3 |
+| Version | 1.0 |
 | Date | 2026-12-24 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Draft, waiting for review |
+| Status | Approved by Sitki on 2026-12-24 |
 | Inputs | `docs/requirements.md` v1.0, `docs/architecture.md` v1.1, design documents 00 to 02 v1.0 |
 | Next document | `docs/design/04-gateway.md` |
 
-**Decided** means Sitki has agreed. Everything else is **Proposed** by Claude. **Tested** means Claude ran it on 2026-12-24 with a prototype on Python 3.14.6, a fake Ollama and a fake search. The prototype is not part of the repository. **Measured** means Sitki ran it on the desktop with the real model.
+**Decided** means Sitki has agreed. Everything else was **Proposed** by Claude; Sitki accepted it by approving this version on 2026-12-24. **Tested** means Claude ran it on 2026-12-24 with a prototype on Python 3.14.6, a fake Ollama and a fake search. The prototype is not part of the repository. **Measured** means Sitki ran it on the desktop with the real model.
 
 **Not here:** the queue, sessions, timers and database (`04-gateway.md`); the browser stream (`05-web.md`); the golden set, the probe sets and the tuning of thresholds (`06-eval-and-ci.md`).
 
@@ -143,7 +143,7 @@ One of the first two is enough (ADR-05). **The values are guesses.** They only m
 
 ### “Are you an AI?” (decided 2026-12-24, Q2)
 
-Both knowledge files get a `fixed` section for this question, so the visitor always reads the same honest text. The wording below is Proposed. For the mock file, under “Questions and answers”:
+Both knowledge files get a `fixed` section for this question, so the visitor always reads the same honest text. In the mock file, under “Questions and answers”:
 
 ```markdown
 ### Q: Are you an AI or the real person? `[fixed #qa-ai]`
@@ -487,23 +487,27 @@ Sitki answered every question on 2026-12-24. The checks at the end of this secti
 | When is “the rest is coming soon” added? | Only when the first-ranked section is incomplete | 4 |
 | How do follow-up questions find anything? | A second search with the previous question in front | 4 |
 
-### Changes to approved documents, made when this one is approved
+### Changes to approved documents
 
-| Document | Now | Change |
+These follow from this document and were made with its approval on 2026-12-24: architecture v1.2, document 00 v1.1 and document 02 v1.1.
+
+| Document | Before | Change |
 | --- | --- | --- |
 | ADR-08, table | No row for `fixed` answers | New row, before the model |
 | ADR-08, table | “The rest is coming soon” if any retrieved section is incomplete | Only if the first one is |
 | ADR-08, marker | Missing after 8 tokens | Missing as soon as no marker is possible; names in square brackets |
-| ADR-08, patterns | “You are now” as an example | Removed |
+| ADR-08, patterns | “You are now” as an example | “Pretend you are” |
 | ADR-05 | One search per question | Second search for follow-up questions |
-| ADR-06 | `stop(request_id)`; digest from `/api/show` | Cancel the stream; digest from `/api/tags`; `truncate` and `shift` off |
-| Architecture 4.2 | Collection check at start | Also for a new build and after Qdrant returns |
+| ADR-06 | `stop(request_id)`; digest from `/api/show` | Cancel the stream; digest from `/api/tags`; `truncate` and `shift` off; another digest gives `engine_down` |
+| ADR-07 | Nothing about a running answer | It is finished before maintenance takes effect |
+| Architecture 4.2, ADR-03 | Collection check at start | Also for a new build and after Qdrant returns |
 | Architecture 8.1 | System prompt 500 tokens | About 410, counted, and 24 for the line after the question |
-| Architecture 11 | R5 open | Closed by the measurement of 2026-12-24 |
+| Architecture 11 | R2 not measured, R5 open | R2 measured, R5 closed, new R12: false “no” in answers |
 | Document 00, section 8 | Exit 78 when the collection check fails | Only if none has passed since the start |
-| Document 02, sections 3 and 10 | `null` where a step did not run; `stop` not tested with Ollama | Also `null` after a cancelled model; check done |
+| Document 00, sections 3 and 5 | Language detector not chosen | In the `worker` group; new files in the layout |
+| Document 02, sections 2, 3 and 10 | `null` where a step did not run; `stop` not tested with Ollama | `output_tokens` also `null` after a cancelled model; check done |
 
-`kb/mock/mock-knowledge.md` also changes: it gets the section `#qa-ai` of section 4.
+`kb/mock/mock-knowledge.md` also changed: it has the new section `#qa-ai` of section 4.
 
 ### Open checks
 
@@ -539,15 +543,15 @@ The rules are unit tests with a fake engine and a fake search. Real search runs 
 
 - Ollama behaviour (truncation, `shift`, reload rules, unload): read in the source of [v0.40.25](https://github.com/ollama/ollama/tree/v0.40.25), 2026-12-24. The cutting of messages and the unload code are the same in v0.40.19 for the parts that were compared.
 - Ollama stop and refusal: run by Sitki on the desktop, 2026-12-24, `eval/results/ollama_stop_20261224_080422.json`.
+- Prompt tests: run by Sitki on the desktop, 2026-12-24, with Ollama 0.40.19: `eval/results/prompt_test_20261224_213034.json`, `prompt_test_20261224_213524.json` and `prompt_test_20261224_213856.json`. The prompt of this document is prompt A of the last file.
 - Token counts: tokenizer file from the npm package [@lenml/tokenizer-qwen3](https://www.npmjs.com/package/@lenml/tokenizer-qwen3) 3.7.2, a copy by a third party, 2026-12-24.
 - Everything marked Tested: Claude’s workspace, 2026-12-24, with lingua-language-detector 2.2.0 and httpx 0.29.0.
-
-* Prompt tests: run by Sitki on the desktop, 2026-12-24, with Ollama 0.40.19: `eval/results/prompt_test_20261224_213034.json`, `prompt_test_20261224_213524.json` and `prompt_test_20261224_213856.json`. The prompt of this document is prompt A of the last file.
 
 ## Appendix A. Change history
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.0 | 2026-12-24 | Approved by Sitki. The architecture, documents 00 and 02 and the mock file now contain the changes of section 11. |
 | 0.3 | 2026-12-24 | System prompt replaced after three test runs on the desktop, reminder line added, prompt lengths counted again. Q5 answered: no check of the answers. |
 | 0.2 | 2026-12-24 | Q1 to Q4 answered. Fixed answer for “Are you an AI?” added. |
 | 0.1 | 2026-12-24 | First draft. Five questions answered by Sitki before writing; R5 measured on the desktop. |

@@ -1,6 +1,6 @@
 # standin: Software Design 00, Overview
 
-2026-12-22 · Sitki
+2026-12-24 · Sitki
 
 ## 1. Introduction
 
@@ -9,10 +9,10 @@ standin is one Python 3.14 package with separate dependency groups for edge and 
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/00-overview.md` |
-| Version | 1.0 |
-| Date | 2026-12-22 |
+| Version | 1.1 |
+| Date | 2026-12-24 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-22 |
+| Status | Approved by Sitki on 2026-12-22 (v1.0); v1.1 holds the changes from documents 02 and 03, approved by Sitki on 2026-12-24 |
 | Inputs | `docs/requirements.md` v1.0, `docs/architecture.md` v1.1 |
 | Next document | `docs/design/01-knowledge-and-ingest.md` |
 
@@ -32,7 +32,7 @@ Every planned dependency installs on Python 3.14 from ready-made wheels, so R4 b
 | PyTorch | 2.16.0 | Retrieval | Forward pass of a BERT-base model on CPU |
 | sentence-transformers, transformers | 6.3.0, 5.27.1 | Retrieval | Import |
 | httpx | 0.29.0 | Ollama engine | Import |
-| lingua-language-detector | 2.2.0 | Worker (candidate) | Six short questions |
+| lingua-language-detector | 2.2.0 | Worker | Six short questions |
 | ruff, mypy, pytest, pytest-asyncio | 0.17.8, 2.5.0, 9.2.0, 1.5.0 | Development | ruff, pytest and pytest-asyncio installed only; mypy run at 2.4.1 |
 
 **CPU-only PyTorch:** Claude’s workspace cannot reach PyTorch’s own package index, so Sitki ran the check on the desktop on 2026-12-22. It installed, and the version ends in `+cpu`. The check on edge is still open (section 11).
@@ -60,11 +60,12 @@ standin/
     evaluation/    metrics, runs, reports
   config/standin.toml        versioned settings
   config/local.toml          machine overrides, ignored by git
+  config/topic_exemplars.toml  example questions for the topic gate
   kb/mock/                   mock knowledge file
   eval/mock/                 mock golden set
   eval/probes/               probe sets
   eval/results/              measurements cited by the documents
-  eval/ttft_bench.py
+  eval/ttft_bench.py, ollama_stop_test.py, prompt_test.py
   web/                       static page, no build step
   deploy/                    nginx, systemd, Qdrant config, checks
   tests/unit/, tests/integration/, tests/e2e/
@@ -128,7 +129,7 @@ dependencies = ["pydantic>=2.14"]
 [dependency-groups]
 gateway = ["fastapi>=0.136", "uvicorn>=0.45", "websockets>=16"]
 retrieval = ["qdrant-client>=1.20.1,<1.21", "sentence-transformers>=6", "torch>=2.15"]
-worker = [{ include-group = "retrieval" }, "httpx>=0.28", "websockets>=16"]
+worker = [{ include-group = "retrieval" }, "httpx>=0.28", "lingua-language-detector>=2.2", "websockets>=16"]
 ingest = [{ include-group = "retrieval" }]
 lint = ["ruff", "mypy", "import-linter"]
 dev = [{ include-group = "gateway" }, { include-group = "worker" }, { include-group = "lint" }, "pytest", "pytest-asyncio"]
@@ -153,7 +154,7 @@ explicit = true
 - **Exact versions** come from `uv.lock`, which also stores file hashes. `pyproject.toml` holds only lower bounds, plus a cap that keeps `qdrant-client` on the server’s minor version.
 - **Upgrades** happen on purpose, about once a month: `uv lock --upgrade`, then the tests, then the local evaluation if anything in `retrieval` changed.
 - `uv` itself, Ollama, Qdrant, the model digest and the embedding revision are pinned outside `uv.lock`: the models in `config/standin.toml`, the programs in `07-deploy.md`.
-- The language detector is added when `03-worker.md` chooses it.
+- The language detector was chosen in `03-worker.md` and belongs to the worker group.
 
 ## 6. Configuration and secrets
 
@@ -289,7 +290,8 @@ Four commands start everything. Their options are fixed in the document named in
 
 | Situation | Behaviour |
 | --- | --- |
-| Wrong settings, missing secret, collection check failed (FR-KB-02) | Exit 78, no restart |
+| Wrong settings, missing secret, collection check failed and none has passed since the start (FR-KB-02) | Exit 78, no restart |
+| Collection check failed after an earlier one passed | Keep running, report `index_down`, check again every 60 s (`03-worker.md`) |
 | Qdrant or Ollama not reachable | Keep running, report unavailable, retry (ADR-07, R11) |
 | Gateway not reachable | Keep running, reconnect with backoff (FR-AVL-03) |
 | Unexpected exception while handling one question | End that turn with an error, keep running |
@@ -379,3 +381,4 @@ Sitki answered every question on 2026-12-22. The checks below are still open.
 | 0.1 | 2026-12-21 | First draft. Layout, configuration and type checking decided by Sitki; R4 checked in Claude’s workspace. 2026-12-22: Q1 to Q5 answered; section 7 rewritten, with two separate logging settings; Q6 added. |
 | 1.0 | 2026-12-22 | Approved by Sitki. Q6 answered, contact address added, and the pyproject.toml block in section 5 completed so that it can be used as it stands. |
 | 1.0, amended | 2026-12-24 | Section 6, rule 7: protocol sizes are constants in code, from software design 02. |
+| 1.1 | 2026-12-24 | Changes from software design 03: a collection check that fails later does not end the worker (8), the language detector joins the worker group (2, 5), new files in the layout (3). |

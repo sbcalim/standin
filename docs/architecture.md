@@ -1,18 +1,18 @@
-# standin — Architecture v1.1
+# standin — Architecture v1.2
 
-2026-12-21 · Sitki
+2026-12-24 · Sitki
 
 ## 1. Introduction
 
-This version (1.1) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The time to first token is about 1.9 s for a typical prompt and about 3.5 s for the worst case, against the 5 s target: the model's part was measured on 2026-12-21, while retrieval and the bridge are estimates (section 8).
+This version (1.2) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The time to first token is about 1.9 s for a typical prompt and about 3.5 s for the worst case, against the 5 s target: the model's part was measured on 2026-12-21, while retrieval and the bridge are estimates (section 8).
 
 |  |  |
 | --- | --- |
 | Document | `docs/architecture.md` |
-| Version | 1.1 |
-| Date | 2026-12-21 |
+| Version | 1.2 |
+| Date | 2026-12-24 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-21 (v1.0); v1.1 is a fact update, approved by Sitki on 2026-12-21 |
+| Status | Approved by Sitki on 2026-12-21 (v1.0); v1.1 is a fact update, approved by Sitki on 2026-12-21; v1.2 holds the changes from software design 03, approved by Sitki on 2026-12-24 |
 | Inputs | `docs/requirements.md` v1.0 (tag `req-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
 | Next documents | `docs/design/*.md` |
 
@@ -187,12 +187,12 @@ flowchart LR
 | Bridge client | Opens `wss://ask.sbcalim.com/ws/worker` with the bearer token, reconnects with exponential backoff capped at 60 s, sends a hello with state, engine, model and index build ID | FR-AVL-03, NFR-SEC-02, FR-KB-04 |
 | Message validator | Accepts only `ask`, `warmup`, `stop` and `ping`; checks structure and size; answers a malformed `ask` that has a readable request ID with `error`; drops and logs anything else | NFR-SEC-03 |
 | Response-type pipeline | Decides the response type in the order of FR-RSP-01, including the topic gate below the threshold (ADR-08) | FR-RSP-01, FR-ANS-04, FR-ANS-07, FR-UNK-01, FR-UNK-03 |
-| Retriever | Embeds the query on CPU and sends one batch request to Qdrant through the `standin_public` alias, filtered to `visibility = public`: fused hybrid results plus the raw dense and BM25 best scores; returns top 5 with scores and section IDs | NFR-QA-01, ADR-03, ADR-05 |
+| Retriever | Embeds the query on CPU and sends one batch request to Qdrant through the `standin_public` alias, filtered to `visibility = public`: fused hybrid results plus the raw dense and BM25 best scores; returns top 5 with scores and section IDs; searches a second time with the previous question in front if a follow-up question finds nothing | NFR-QA-01, ADR-03, ADR-05 |
 | Prompt builder | Builds system prompt, history and chunks; the system prompt file is versioned and its version goes into logs | FR-ANS-01 to 03, FR-ANS-05 |
 | Engine interface | The only path to the engine; Ollama and fake implementations | FR-INF-01, ADR-06 |
 | Model manager | Warm-up on request, at most one load at a time, no warm-up in maintenance | FR-MOD-01, FR-MOD-02 |
 | Maintenance switch | `standin-worker maintenance on` and `off` write and remove a state file; the worker reads it at start and on change | FR-MNT-01 |
-| Collection check | At start, reads every point of the public alias and refuses to start if any is not `public`, or if the build's embedding model differs from the configured one | FR-KB-02 |
+| Collection check | Reads every point of the public alias at start, after Qdrant returns and when a search returns an unknown build ID. It fails if any point is not `public`, or if the build's embedding model differs from the configured one. The worker refuses to start if no check has passed yet; later it reports `index_down` | FR-KB-02 |
 
 ### 4.3 Ingest
 
@@ -368,12 +368,12 @@ TTFT is about 1.9 s for a typical prompt and about 3.5 s for the worst case, und
 
 | Part | Typical (tokens) | Worst case (tokens) | Basis |
 | --- | --- | --- | --- |
-| System prompt | 500 | 500 | Estimate: persona, rules, type markers |
+| System prompt | 410 | 410 | Counted 2026-12-24 with the Qwen3 tokenizer |
 | Retrieved chunks (top 5) | 1,850 | 1,850 | 5 × (350 + heading path) |
 | History (6 turns) | 630 | 3,150 | Typical 25-token question + 80-token answer; worst 125 + 400 per turn |
 | Question | 30 | 125 | 500 characters ≈ 125 tokens |
-| Chat template overhead | 90 | 90 | Estimate |
-| **Total** | **≈ 3,100** | **≈ 5,700** | Fits `num_ctx` 8192 with the 400-token output cap |
+| Chat template, and the line about the markers after the question | 110 | 110 | Estimate for the template; the line has 24 tokens |
+| **Total** | **≈ 3,000** | **≈ 5,650** | Fits `num_ctx` 8192 with the 400-token output cap |
 
 ### 8.2 Time
 
@@ -496,7 +496,7 @@ Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details 
 
 **Costs, stated plainly:** a third service on the desktop to run, upgrade and secure; a localhost network hop on every retrieval (about a millisecond, estimate); Qdrant upgrades must go one minor version at a time; and anyone running the retrieval tests needs Qdrant running, from its Docker image or binary. NFR-MNT-02 still holds: no GPU is needed.
 
-**Consequences:** the worker refuses to start if the collection check fails (section 4.2). Changing the embedding model means a new build of both collections, which takes seconds at this size. CI runs Qdrant as a service container pinned to the same version (ADR-09).
+**Consequences:** the worker refuses to start if its first collection check fails (section 4.2). Changing the embedding model means a new build of both collections, which takes seconds at this size. CI runs Qdrant as a service container pinned to the same version (ADR-09).
 
 ### ADR-04 Embedding model and bake-off
 
@@ -518,7 +518,9 @@ Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details 
 
 **BM25 in Qdrant:** Qdrant computes BM25 server-side, either from a full-text index on the chunk text or as a sparse vector with the IDF modifier. Qdrant's documentation now recommends the full-text index; the design phase tries both on the mock golden set and records the choice. Either way, Qdrant's tokenizer replaces the BM25 library assumed in the handoff, so its results are judged on the golden set, not assumed.
 
-**Proposed threshold rule:** RRF scores depend only on ranks, so they carry no information about how relevant the best match is, and cannot be thresholded. The same batch request therefore also runs a dense-only and a BM25-only query, which return raw scores. A question passes if the best dense cosine score reaches the dense threshold, or the best BM25 score reaches the BM25 threshold. The BM25 path keeps questions about proper nouns (employers, products) from being declined when the dense score is low. Both thresholds are configuration values tuned on the labelled in-scope and out-of-scope set (FR-UNK-01 criterion 1). Retrieval stays one round trip.
+**Proposed threshold rule:** RRF scores depend only on ranks, so they carry no information about how relevant the best match is, and cannot be thresholded. The same batch request therefore also runs a dense-only and a BM25-only query, which return raw scores. A question passes if the best dense cosine score reaches the dense threshold, or the best BM25 score reaches the BM25 threshold. The BM25 path keeps questions about proper nouns (employers, products) from being declined when the dense score is low. Both thresholds are configuration values tuned on the labelled in-scope and out-of-scope set (FR-UNK-01 criterion 1). Each search stays one round trip.
+
+**Follow-up questions (decided 2026-12-24):** if a question passes neither threshold and there are earlier turns, the worker searches once more with the previous question in front. This second search never gives a `fixed` answer.
 
 ### ADR-06 Inference engine interface, engine and model
 
@@ -526,18 +528,18 @@ Ten ADRs. Sitki approved this version on 2026-12-21, which accepted the details 
 
 **Interface** (one module per engine, selected by configuration):
 
-| Operation | Purpose | Ollama mapping (to confirm in the design) |
+| Operation | Purpose | Ollama mapping |
 | --- | --- | --- |
-| `generate(messages, max_tokens, temperature)` | Async stream of text pieces | `POST /api/chat`, `stream: true`, `think: false`, `options.num_ctx` 8192, `options.num_predict` 400, `keep_alive: -1` |
-| `load()` | Load and keep the model | Request with no messages and `keep_alive: -1` |
+| `generate(messages, max_tokens, temperature)` | Async stream of text pieces | `POST /api/chat`, `stream: true`, `think: false`, `options.num_ctx` 8192, `options.num_predict` 400, `keep_alive: -1`, `truncate: false`, `shift: false` |
+| `load()` | Load and keep the model | Request with no messages, `keep_alive: -1` and the same `num_ctx` |
 | `unload()` | Free the GPU | Request with `keep_alive: 0` (same effect as `ollama stop`) |
 | `is_loaded()` | Warm-up decisions and state | `GET /api/ps` |
-| `stop(request_id)` | End a generation (timeout) | Cancel the streaming request; the design must test that Ollama then stops generating |
-| `describe()` | Engine, version, model and digest for logs and `hello` | `GET /api/version`, `POST /api/show` |
+| Cancelling `generate` | End a generation (timeout) | Close the streaming request. Measured 2026-12-24: the GPU is idle after 0.25 s, or about 1.5 s while Ollama reads a long prompt |
+| `describe()` | Engine, version, model and digest for logs and `hello` | `GET /api/version`, `GET /api/tags` |
 
 **Decided 2026-12-21 (Q8):** call Ollama's HTTP API with `httpx` rather than the `ollama` Python package. Stop and residency depend on exact control of the stream and of `keep_alive`, and the engine module is the only place that would import either. The fake engine implements the same interface for tests.
 
-**Model:** `qwen3:8b` at 4-bit, `think=False`, temperature 0.2 (inside the agreed 0.1 to 0.3), `num_ctx` 8192, pinned by **digest**, not only by tag, because library tags are updated. Its library entry was last updated about 10 months before this check, and newer open models that fit 12 GB exist (for example Gemma 4 12B, released 2026-06-03). That is a reason to run FUT-07 once the golden set exists, not to switch now without evidence.
+**Model:** `qwen3:8b` at 4-bit, `think=False`, temperature 0.2 (inside the agreed 0.1 to 0.3), `num_ctx` 8192, pinned by **digest**, not only by tag, because library tags are updated. If Ollama has another digest, the worker reports `engine_down` (decided 2026-12-24). Its library entry was last updated about 10 months before this check, and newer open models that fit 12 GB exist (for example Gemma 4 12B, released 2026-06-03). That is a reason to run FUT-07 once the golden set exists, not to switch now without evidence.
 
 No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
@@ -547,7 +549,7 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 - **Residency:** every request to Ollama carries `keep_alive: -1`. A single request without it would reset the model's unload timer to the server default, so the engine module sets it on every call, not once.
 - **Warm-up:** the page calls `/warmup` on load; nginx rate-limits it, the gateway forwards at most one warm-up while one is running, and the model manager loads at most once at a time (FR-MOD-02 criterion 2).
-- **Maintenance:** `standin-worker maintenance on` writes a state file in the worker's state directory; `off` removes it. The worker reads the file at start and watches it, so the mode survives restarts and reboots (FR-MNT-01 criterion 3). In maintenance, the worker refuses `ask` and `warmup` and reports `maintenance`; it does not unload the model by itself. **Proposed:** an `--unload` flag on `maintenance on` for convenience.
+- **Maintenance:** `standin-worker maintenance on` writes a state file in the worker's state directory; `off` removes it. The worker reads the file at start and watches it, so the mode survives restarts and reboots (FR-MNT-01 criterion 3). In maintenance, the worker refuses `ask` and `warmup` and reports `maintenance`; it does not unload the model by itself. A running answer is finished first (decided 2026-12-24). **Proposed:** an `--unload` flag on `maintenance on` for convenience.
 - **Engine down:** if Ollama is unreachable and the worker is not in maintenance, the worker reports `engine_down` and the gateway shows `offline` to visitors. The availability probe counts those minutes as `down`, because visitors cannot get answers. If Qdrant is unreachable, the worker reports `index_down`, with the same effect (R11).
 
 ### ADR-08 Response-type pipeline
@@ -560,16 +562,17 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 | --- | --- | --- | --- | --- |
 | 1 | Rejected input | Gateway input guard | Empty or over 500 characters. If such a question still reaches the worker, the message schema rejects it with the error `invalid_message` | No |
 | 1 | Rejected input: other language (FR-ANS-07) | Worker, before retrieval | Language identification on the question; fixed English reply with its own message and no email link (Q2) | No |
-| 2 | Injection | Worker, before retrieval | High-precision pattern list ("ignore previous instructions", "you are now", requests for the system prompt) | No |
-| 2 | Injection | Model | Marker `INJECTION` | Yes |
+| 2 | Injection | Worker, before retrieval | High-precision pattern list ("ignore previous instructions", "pretend you are", requests for the system prompt) | No |
+| 2 | Injection | Model | Marker `[INJECTION]` | Yes |
 | 3 | Off-topic | Worker, below threshold | Topic gate (see below) | No |
-| 3 | Off-topic | Model | Marker `OFF_TOPIC` | Yes |
+| 3 | Off-topic | Model | Marker `[OFF_TOPIC]` | Yes |
 | 4 | Not known | Worker | Below both thresholds (ADR-05) and not off-topic | No (FR-UNK-01 criterion 3) |
+| 5 | Answer from a `fixed` section | Worker | It ranks first and passes its own, stricter threshold. The text is sent word for word | No |
 | 4 | Not known: coming soon | Worker | Top fused chunk is placeholder-only (FR-UNK-03) | No |
-| 4 | Not known | Model | Marker `NO_ANSWER` | Yes |
-| 5 | Answer | Model | Marker `ANSWER`; if a retrieved section also has placeholders, the worker appends the configured "the rest is coming soon" sentence (FR-UNK-03 criterion 3) | Yes |
+| 4 | Not known | Model | Marker `[NO_ANSWER]` | Yes |
+| 5 | Answer | Model | Marker `[ANSWER]`; if the first-ranked section also has placeholders, the worker appends the configured "the rest is coming soon" sentence (FR-UNK-03 criterion 3) | Yes |
 
-**Type marker:** the system prompt tells the model to begin with exactly one marker. The worker holds back the first few tokens until it has read the marker, then streams the rest of an answer or replaces everything with the configured message. If no valid marker arrives within the first 8 tokens, nothing has been shown yet, so the turn falls back to type 4 and the event is logged as `marker_missing`; the evaluation reports its rate. The safe failure is "I don't know", not an unchecked text with Sitki's name on it.
+**Type marker:** the system prompt tells the model to begin with exactly one marker. The worker holds back the first few tokens until it has read the marker, then streams the rest of an answer or replaces everything with the configured message. As soon as the text can no longer become a valid marker, nothing has been shown yet, so the turn falls back to type 4 and the event is logged as `marker_missing`; the evaluation reports its rate. The safe failure is "I don't know", not an unchecked text with Sitki's name on it.
 
 **Topic gate (decided 2026-12-13):** FR-RSP-01 puts off-topic before not known, but FR-UNK-01 criterion 3 forbids calling the model below the threshold, and most off-topic questions ("write me a Python script") score below it. Without a gate they would get "I don't know" and an email link to Sitki. Below the threshold, the worker therefore classifies the question without the model: a nearest-neighbour vote of the query embedding against a small labelled exemplar set of off-topic and about-Sitki questions. Off-topic gives type 3; anything else gives type 4. The exemplar set is kept separate from the probe sets, so the evaluation of the gate stays honest; its size and location are fixed in the design.
 
@@ -611,7 +614,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-ANS-02 | `num_predict` 400; prompt rules | ADR-06 |
 | FR-ANS-03 | Prompt builder (chunks and history only); `NO_ANSWER` marker | 4.2, ADR-08 |
 | FR-ANS-04 | Injection patterns, topic gate, model markers, fixed decline texts | ADR-08 |
-| FR-ANS-05 | Last 6 turns sent with each question | 4.1, 5.1 |
+| FR-ANS-05 | Last 6 turns sent with each question; second search for follow-ups | 4.1, 5.1, ADR-05 |
 | FR-ANS-07 | Language identification before retrieval | ADR-08 |
 | FR-UNK-01 | Raw-score thresholds; no model call below them | ADR-05, ADR-08 |
 | FR-UNK-02 | Browser builds the `mailto:` link from the type | 5.1 |
@@ -661,16 +664,17 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | # | Risk | Effect | Mitigation |
 | --- | --- | --- | --- |
 | R1 | Worst-case TTFT has about 1.5 s of margin (model part measured, retrieval and bridge estimated) | NFR-PERF-01 missed on long conversations, or after an engine or model change | Rerun `eval/ttft_bench.py` after any such change (8.3); levers in 8.2 |
-| R2 | `qwen3:8b` does not emit the type marker reliably | Correct answers turn into "I don't know" | Evaluation reports the `marker_missing` rate; tune the prompt; FUT-07 if it stays high |
+| R2 | `qwen3:8b` does not emit the type marker reliably | Correct answers turn into "I don't know" | Evaluation reports the `marker_missing` rate; tune the prompt; FUT-07 if it stays high. Measured 2026-12-24: a valid marker for all 56 test questions |
 | R3 | The topic gate misclassifies | Off-topic questions get the email link, or real ones are declined | Labelled exemplar set; response-type accuracy in every evaluation |
 | R4 | A dependency lacks Python 3.14 wheels | Setup fails or forces a version change | Run `uv lock` for both machines as the first design task, before any code |
-| R5 | Ollama keeps generating after the stream is cancelled | A timed-out answer keeps the GPU busy | Test in the design; fall back to unload and reload |
+| R5 | Ollama keeps generating after the stream is cancelled | A timed-out answer keeps the GPU busy | Closed: measured 2026-12-24 with Ollama 0.40.19, it stops. Repeat `eval/ollama_stop_test.py` when the version changes |
 | R6 | A closed tab keeps its answer running (FUT-06) | Others wait up to 60 s | Accepted for v1; watch alpha logs |
 | R7 | Home power or connection outages | NFR-AVL-01 missed | Accepted; the target exists to catch crashes |
 | R8 | Restarting the gateway ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
 | R9 | Qdrant checks a token against the requested name, so an alias-scoped token follows the alias, even to a private collection (tested 2026-12-13, Qdrant 1.20.3) | If ingest points the public alias at a private collection, the public worker can read private points | The three alias guards in ADR-03; the test script is rerun after every Qdrant upgrade |
 | R10 | Qdrant's BM25 tokenizer handles names, versions or punctuation differently than expected | Proper-noun questions fall below the threshold | Golden set includes proper-noun questions; compare full-text index and sparse-vector BM25 |
 | R11 | Qdrant is down while the worker runs | Questions fail | Worker reports `index_down`, as it does `engine_down` for Ollama in ADR-07: visitors see offline and the probe counts down; systemd restarts Qdrant |
+| R12 | `qwen3:8b` can turn "not mentioned" into "no" in questions with several parts, for example "I do not speak French" (5 of 11 such questions, 2026-12-24) | A false statement about Sitki, against FR-ANS-03 | Accepted by Sitki on 2026-12-24 without a check in the worker; the probe set measures it |
 
 Left to the software design: knowledge-file syntax and mock file (O5), front-end design (O2), wire formats and message schemas, database schemas, system prompt text, the injection pattern list, the topic-gate exemplar set, the language identification library, configuration keys and file paths.
 
@@ -714,6 +718,7 @@ Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.2 | 2026-12-24 | Changes from software design 03: second search for follow-up questions, `fixed` answers and markers in square brackets in the pipeline, cancelled stream instead of `stop`, collection check for new builds, digest check, prompt lengths counted, R2 measured, R5 closed, R12 added (4.2, 8.1, ADR-05 to ADR-08, 10, 11). |
 | 1.1, amended | 2026-12-24 | Small changes from software design 02: ping every 5 s with a 4 s timeout; configured texts sent as `token`; backoff reset and fixed 60 s waits; `error` for a malformed `ask`; new worker state `index_down`; no second 500-character check in the pipeline (4.1, 4.2, 5.1 to 5.4, ADR-07, ADR-08, 10, 11). |
 | 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8 now rests on the valid TTFT measurement of 2026-12-21: about 1.9 s typical and 3.5 s worst case (estimates were 2.0 s and 4.1 s), 6.3 GB of VRAM in use.. |
 | 1.0 | 2026-12-21 | Approved by Sitki on 2026-12-21. Sitki accepted every recommendation for Q2, Q3 and Q5 to Q13; each is marked decided in its section (5.2, 5.5, 6, 7, ADR-03, ADR-04, ADR-06, ADR-08, ADR-09, section 12). The DigitalOcean droplet is now called edge and the VPS app is now called the gateway, with standin-gateway.service, gateway.env and the gateway/ folder. Edge memory raised to 2 GB (C4, ADR-02). Section 8.3 points to the TTFT script. Time-sensitive facts in 1.3 were not rechecked. |
