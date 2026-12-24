@@ -9,7 +9,7 @@ The worker turns one question into one reply. Fixed rules decide first, the mode
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/03-worker.md` |
-| Version | 0.1 |
+| Version | 0.2 |
 | Date | 2026-12-24 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
 | Status | Draft, waiting for review |
@@ -141,6 +141,18 @@ One of the first two is enough (ADR-05). **The values are guesses.** They only m
 
 **Tested:** a `fixed` text below its threshold, or in second place, never appeared in a request to the engine. The second search ran only after a miss with earlier turns, and gave no `fixed` answer.
 
+### “Are you an AI?” (decided 2026-12-24, Q2)
+
+Both knowledge files get a `fixed` section for this question, so the visitor always reads the same honest text. The wording below is Proposed. For the mock file, under “Questions and answers”:
+
+```markdown
+### Q: Are you an AI or the real person? `[fixed #qa-ai]`
+
+You are talking to an AI assistant that answers on Mira's behalf. It can make mistakes. You can reach the real Mira by email.
+```
+
+The text does not start with yes or no, because it must fit both “Are you an AI?” and “Are you the real Mira?”. The probe set needs both questions, to check that they pass `fixed_min`.
+
 ## 5. Topic gate
 
 Below the thresholds, the gate only chooses between two messages: “I can only talk about my work” and “I don’t know, send me an email”. When in doubt it chooses the second, because a wrong “off-topic” turns away a real visitor.
@@ -208,7 +220,7 @@ Passages stand next to the question and not in the system prompt, because they c
 
 ### Earlier turns
 
-The history holds what visitors saw, without markers. A model that sees earlier answers without a marker is likely to leave it out itself. The worker therefore rebuilds each turn (Proposed, Q1):
+The history holds what visitors saw, without markers. A model that sees earlier answers without a marker is likely to leave it out itself. The worker therefore rebuilds each turn (decided 2026-12-24, Q1):
 
 | Earlier answer | In the prompt |
 | --- | --- |
@@ -333,6 +345,8 @@ The worker checks Ollama and Qdrant every 5 seconds and at the start of each tur
 
 If several apply, the first in the table wins, as document 02 requires.
 
+**Wrong digest (decided 2026-12-24, Q4):** the site shows offline until Ollama has the configured model again, because an unchecked model would make the evaluation worthless. An accidental `ollama pull` can therefore take the site offline. The log event `digest_mismatch` names both digests.
+
 ### Loading
 
 - `warmup` and `ask` use the same load task. If one is running, they wait for it (FR-MOD-02).
@@ -353,7 +367,7 @@ If several apply, the first in the table wins, as document 02 requires.
 
 The worker looks for the file every second. That is why `--unload` waits: otherwise a last question could load the model again. The file is on disk, so the mode survives a restart and a reboot (FR-MNT-01).
 
-A running answer is finished before the GPU is free (Proposed, Q3). New questions get `error` with the kind `maintenance`. In its source, Ollama 0.40.25 unloads a model only after its running request has ended, so `--unload` fits this.
+A running answer is finished before the GPU is free (decided 2026-12-24, Q3). New questions get `error` with the kind `maintenance`. In its source, Ollama 0.40.25 unloads a model only after its running request has ended, so `--unload` fits this.
 
 ### Collection check and new builds (decided 2026-12-24)
 
@@ -436,16 +450,16 @@ incomplete_suffix = "The rest is coming soon."
 
 ## 11. Review questions, changes and open checks
 
-Four questions are open. The first five answers were given before writing.
+Sitki answered every question on 2026-12-24. The checks at the end of this section are still open.
 
-### Open questions
+### Answered after the first draft (2026-12-24)
 
-| # | Question | Recommendation | Section |
+| # | Question | Answer | Section |
 | --- | --- | --- | --- |
-| Q1 | Rebuild earlier turns for the prompt, and leave out the declined ones? | Yes. Otherwise the model sees answers without markers, and an old injection attempt comes back with every question. Cost: the model does not know that it declined something | 6 |
-| Q2 | What does the bot say to “Are you an AI?” or “Are you the real Sitki?” | Add a `fixed` section for it to both knowledge files. Without one, the visitor gets “I don’t know” or “off-topic”, which looks evasive on exactly this question | 4 |
-| Q3 | Finish a running answer when maintenance is switched on? | Yes. It takes at most 60 s and the visitor gets a complete answer. Stopping it would free the GPU at once | 9 |
-| Q4 | What happens if Ollama has another model digest than configured? | `engine_down`, so the site shows offline until the right model is there. Answering with an unchecked model would make the evaluation worthless. Cost: an accidental `ollama pull` takes the site offline | 9 |
+| Q1 | Rebuild earlier turns for the prompt, and leave out the declined ones? | Yes. The model sees every earlier answer with its marker, and an old injection attempt does not come back | 6 |
+| Q2 | What does the bot say to “Are you an AI?” or “Are you the real Sitki?” | A `fixed` section in both knowledge files | 4 |
+| Q3 | Finish a running answer when maintenance is switched on? | Yes | 9 |
+| Q4 | What happens if Ollama has another model digest than configured? | `engine_down`, so the site shows offline until the right model is there | 9 |
 
 ### Answered before writing (2026-12-24)
 
@@ -473,9 +487,11 @@ Four questions are open. The first five answers were given before writing.
 | Document 00, section 8 | Exit 78 when the collection check fails | Only if none has passed since the start |
 | Document 02, sections 3 and 10 | `null` where a step did not run; `stop` not tested with Ollama | Also `null` after a cancelled model; check done |
 
+`kb/mock/mock-knowledge.md` also changes: it gets the section `#qa-ai` of section 4.
+
 ### Open checks
 
-- [ ] Desktop: does `qwen3:8b` follow the markers with this prompt (R2)? A small script with the mock passages can test it before any code exists.
+- [ ] Desktop: does `qwen3:8b` follow the markers with this prompt (R2)? The script prompt_test.py tests it with 26 questions and the mock passages.
 - [ ] Desktop: `context_length` in `/api/ps` shows 8192 when the model is loaded for standin.
 - [ ] Topic gate and all thresholds with the real embedding model (`06-eval-and-ci.md`).
 - [ ] The diagram in section 2 on GitHub. It passes Mermaid’s parser.
@@ -513,4 +529,5 @@ The rules are unit tests with a fake engine and a fake search. Real search runs 
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 0.2 | 2026-12-24 | Q1 to Q4 answered. Fixed answer for “Are you an AI?” added. |
 | 0.1 | 2026-12-24 | First draft. Five questions answered by Sitki before writing; R5 measured on the desktop. |
