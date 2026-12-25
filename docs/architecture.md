@@ -1,19 +1,19 @@
-# standin — Architecture v1.2
+# standin — Architecture v1.3
 
-2026-12-24 · Sitki
+2026-12-25 · Sitki
 
 ## 1. Introduction
 
-This version (1.2) sets out how standin is built to meet requirements v1.0. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The time to first token is about 1.9 s for a typical prompt and about 3.5 s for the worst case, against the 5 s target: the model's part was measured on 2026-12-21, while retrieval and the bridge are estimates (section 8).
+This version (1.3) sets out how standin is built to meet requirements v1.1. Its main choices are Qdrant as the vector store, chosen partly for what it teaches and documented as such; a response-type pipeline that keeps every decline message out of the model's hands, with a topic gate that needs no model call; and a two-phase beta evaluation with `gemma4:12b` as judge. The time to first token is about 1.9 s for a typical prompt and about 3.5 s for the worst case, against the 5 s target: the model's part was measured on 2026-12-21, while retrieval and the bridge are estimates (section 8).
 
 |  |  |
 | --- | --- |
 | Document | `docs/architecture.md` |
-| Version | 1.2 |
-| Date | 2026-12-24 |
+| Version | 1.3 |
+| Date | 2026-12-25 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-21 (v1.0); v1.1 is a fact update, approved by Sitki on 2026-12-21; v1.2 holds the changes from software design 03, approved by Sitki on 2026-12-24 |
-| Inputs | `docs/requirements.md` v1.0 (tag `req-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
+| Status | Approved by Sitki on 2026-12-21 (v1.0); v1.1 is a fact update, approved by Sitki on 2026-12-21; v1.2 holds the changes from software design 03, approved by Sitki on 2026-12-24; v1.3 holds the changes from software design 04, approved by Sitki on 2026-12-25 |
+| Inputs | `docs/requirements.md` v1.1 (v1.0 has the tag `req-v1.0`); handoff *standin: Handoff for the Architecture Phase*, 2026-12-10 |
 | Next documents | `docs/design/*.md` |
 
 ### 1.1 Purpose and scope
@@ -155,10 +155,10 @@ flowchart LR
 | HTTP routes | `/ask` streams the answer as SSE; `/status` returns only the state; `/warmup` asks the worker to load the model | FR-STR-01, FR-AVL-02, FR-MOD-02 |
 | Input guard | Rejects empty input and input over 500 characters with HTTP 413 or 422 before anything else runs: response type 1 | FR-UI-04, FR-RSP-01 |
 | Session store | Random 128-bit cookie ID, 30-minute expiry, last 6 complete turns, history built only from the server's own store | FR-SES-01 to 05 |
-| Turn coordinator | Single FIFO queue: 1 generating plus 2 waiting, busy reply within 1 s, queue position events, 60 s generation limit, 120 s warm-up limit counted separately; stores a turn only when it ends cleanly | FR-CON-01 to 04, FR-SES-05 |
+| Turn coordinator | Single FIFO queue: 1 generating plus 2 waiting, busy reply within 1 s, queue position events, 60 s generation limit, 120 s warm-up limit counted separately; ends a question when its visitor closes the tab; stores a turn only when it ends cleanly | FR-CON-01 to 05, FR-SES-05 |
 | Worker link | Accepts the worker's WebSocket, checks the token in constant time, replaces an older connection, sends a ping every 5 s and treats 4 s without a reply as disconnected | NFR-SEC-02, FR-AVL-01 |
 | State tracker | Derives the public state from the connection and the worker's reports | FR-AVL-01, FR-AVL-02, FR-MNT-01 |
-| Log writer | Writes one row per turn with a random per-session log ID; switched off by configuration in 1.0 | FR-LOG-01, FR-LOG-03 |
+| Log writer | Writes one row per readable question, refused and failed ones included, with a random per-session log ID; switched off by configuration in 1.0 | FR-LOG-01, FR-LOG-03 |
 | Availability prober | Records `up`, `down` or `maintenance` every minute from an application-level ping | NFR-AVL-02 |
 | Housekeeping | Background tasks in the same process; see ADR-10 | FR-SES-04, FR-LOG-02, NFR-AVL-02 |
 
@@ -214,11 +214,11 @@ sequenceDiagram
   participant E as Inference engine
   B->>A: POST /ask (cookie, question)
   A->>A: Input guard (type 1 if empty or over 500 chars)
-  A->>DB: Load last 6 complete turns
   alt Queue full (1 + 2)
     A-->>B: busy (within 1 s)
   else Accepted
-    A-->>B: queued (position), while waiting
+    A->>DB: Find or create session, load last 6 complete turns
+    A-->>B: accepted, then queued (position) while waiting
     A->>W: ask {id, question, history}
     W->>W: Validate message, rule checks (ADR-08)
     W->>W: Retrieve: embed query, dense + BM25, RRF
@@ -237,7 +237,7 @@ sequenceDiagram
     A->>DB: Store turn (only if done) and log row (alpha, beta)
     A-->>B: end {type}
   end
-  Note over A,W: 60 s generation limit and 120 s warm-up limit run in the gateway.<br/>On expiry it sends stop to the worker and an error to the browser
+  Note over A,W: 60 s generation limit and 120 s warm-up limit run in the gateway.<br/>On expiry it sends stop to the worker and an error to the browser.<br/>It also sends stop when the visitor closes the tab
 ```
 
 The browser builds the `mailto:` link itself from the question and the type (FR-UNK-02), so the server stores no address and sends no email.
@@ -284,7 +284,7 @@ All messages are JSON over one WebSocket, each with a request ID where it applie
 | --- | --- | --- |
 | Gateway → worker | `ask` | Question and history for one turn |
 | Gateway → worker | `warmup` | Load the model if not loaded and not in maintenance |
-| Gateway → worker | `stop` | Stop the generation for a request ID (timeout) |
+| Gateway → worker | `stop` | Stop the generation for a request ID (timeout or closed tab) |
 | Gateway → worker | `ping` | Application-level liveness check for the availability probe |
 | Worker → gateway | `hello` | Protocol version, state, engine, model, index build ID and prompt version after connecting |
 | Worker → gateway | `state` | `ready`, `cold`, `loading`, `maintenance`, `engine_down` or `index_down` |
@@ -297,7 +297,7 @@ All messages are JSON over one WebSocket, each with a request ID where it applie
 
 ### 5.5 Browser stream
 
-**Decided 2026-12-21 (Q7):** `/ask` answers with an SSE stream read through `fetch`, with typed events: `queued`, `warming`, `token`, `end` (carries the response type) and `error`. Typed events let one stream carry the queue position, the warm-up indicator and the final type that FR-UI-06 needs, which a plain text stream cannot.
+**Decided 2026-12-21 (Q7):** `/ask` answers with an SSE stream read through `fetch`, with typed events: `accepted` (says whether a new session started, added 2026-12-25), `queued`, `warming`, `token`, `end` (carries the response type) and `error`. Typed events let one stream carry the queue position, the warm-up indicator and the final type that FR-UI-06 needs, which a plain text stream cannot.
 
 ## 6. Deployment view
 
@@ -337,7 +337,7 @@ flowchart LR
 
 nginx specifics:
 
-- `/ask` has `proxy_buffering off` and a read timeout above the 60 s generation limit plus the 120 s warm-up limit, so nginx never cuts a valid answer (FR-STR-01).
+- `/ask` has `proxy_buffering off` and a read timeout well above 15 s. The gateway sends a keep-alive after 15 s of silence, so nginx never cuts a valid answer or a waiting visitor (FR-STR-01).
 - `/ask` and `/warmup` share a `limit_req` zone keyed on the client address, 10 requests per minute, returning 429 (NFR-SEC-05).
 - A custom `log_format` writes a masked address built with `map` rules: IPv4 with the last octet zeroed, IPv6 with the first 48 bits kept (FR-LOG-04). The rate limiter still uses the real address in memory.
 - Restricting `/ws/worker` to the home address is optional (NFR-SEC-02 criterion 5). **Decided 2026-12-21 (Q10): not enabled in v1.** If the home address is dynamic, a change would take the site offline until the config is edited, and the token already protects the route. Revisit this if the home address turns out to be static.
@@ -348,7 +348,7 @@ nginx specifics:
 | --- | --- | --- | --- | --- |
 | Session history (last 6 complete turns) | SQLite, edge | Until 30 minutes inactive | Housekeeping, every 10 minutes | FR-SES-01 to 04 |
 | Turn logs (alpha, beta) | SQLite, edge | 7 days | Housekeeping, hourly (requirement: at least daily) | FR-LOG-01, FR-LOG-02 |
-| Per-minute availability | SQLite, edge | 30 days | Housekeeping, daily, only for months already summarised | NFR-AVL-02 |
+| Per-minute availability | SQLite, edge | 30 days, at most 32 | Housekeeping, daily, only for months already summarised | NFR-AVL-02 |
 | Monthly availability summaries | SQLite, edge | Indefinitely | Never | NFR-AVL-02 |
 | nginx logs | Edge | 14 days by logrotate | logrotate | FR-LOG-04 |
 | Worker journal | Desktop | journald default | journald | FR-SES-03 |
@@ -596,8 +596,8 @@ No tools or function calling are ever passed to the engine (NFR-SEC-04).
 
 **Two rules that prevent silent errors:**
 
-1. Monthly availability is computed from calendar minutes, not from probe rows: availability = up minutes / (minutes in the month − maintenance minutes). Minutes when the gateway itself was down have no probe row and therefore count as down, which NFR-AVL-02 criterion 1 requires.
-2. Per-minute rows older than 30 days are deleted only after their month's summary is stored, so a crash at month end cannot lose a month.
+1. Monthly availability is computed from calendar minutes, not from probe rows: availability = up minutes / (minutes in the month − maintenance minutes). Minutes when the gateway itself was down have no probe row and therefore count as down, which NFR-AVL-02 criterion 1 requires. For the running month, only the minutes that have passed count (decided 2026-12-25).
+2. Per-minute rows older than 30 days are deleted only after their month's summary is stored, so a crash at month end cannot lose a month. In a month with 31 days, the first rows therefore live for up to 32 days.
 
 ### 9.11 Private access later (FR-KB-05)
 
@@ -605,7 +605,7 @@ v1 has no code path to private data: the worker's Qdrant token is scoped to the 
 
 ## 10. Traceability
 
-Every requirement in v1.0 maps to at least one part of this architecture. "Design" marks choices left to the software design within the frame given here.
+Every requirement in v1.1 maps to at least one part of this architecture. "Design" marks choices left to the software design within the frame given here.
 
 | Requirement | Met by | Section |
 | --- | --- | --- |
@@ -622,7 +622,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | FR-SES-01 to 04 | Session store, housekeeping | 4.1, 7, ADR-02, ADR-10 |
 | FR-SES-05 | Turn stored only on `done`; error after partial text | 4.1, 5.1, 5.3 |
 | FR-STR-01 | Token stream over the bridge, SSE to the browser, nginx buffering off | 5.1, 5.5, 6 |
-| FR-CON-01 to 04 | Turn coordinator in the gateway; `stop` message | 4.1, 5.1, 5.4 |
+| FR-CON-01 to 05 | Turn coordinator in the gateway; `stop` message | 4.1, 5.1, 5.4 |
 | FR-AVL-01 | Ping every 5 s, offline after 4 s without a reply, 503 when offline | 4.1, 5.2 |
 | FR-AVL-02 | State tracker; `/status` returns the state only | 4.1, 5.2 |
 | FR-AVL-03 | Bridge client backoff capped at 60 s; systemd restart | 4.2, 5.3, 6 |
@@ -668,7 +668,7 @@ Every requirement in v1.0 maps to at least one part of this architecture. "Desig
 | R3 | The topic gate misclassifies | Off-topic questions get the email link, or real ones are declined | Labelled exemplar set; response-type accuracy in every evaluation |
 | R4 | A dependency lacks Python 3.14 wheels | Setup fails or forces a version change | Run `uv lock` for both machines as the first design task, before any code |
 | R5 | Ollama keeps generating after the stream is cancelled | A timed-out answer keeps the GPU busy | Closed: measured 2026-12-24 with Ollama 0.40.19, it stops. Repeat `eval/ollama_stop_test.py` when the version changes |
-| R6 | A closed tab keeps its answer running (FUT-06) | Others wait up to 60 s | Accepted for v1; watch alpha logs |
+| R6 | A closed tab keeps its answer running | Others wait up to 60 s | Closed 2026-12-25: closing the tab ends the question (FR-CON-05). A phone that loses its network sends no close, so its answer still runs to its end |
 | R7 | Home power or connection outages | NFR-AVL-01 missed | Accepted; the target exists to catch crashes |
 | R8 | Restarting the gateway ends in-flight answers | Visitors see an interrupted-answer error | Accepted; history stays intact (FR-SES-05) |
 | R9 | Qdrant checks a token against the requested name, so an alias-scoped token follows the alias, even to a private collection (tested 2026-12-13, Qdrant 1.20.3) | If ingest points the public alias at a private collection, the public worker can read private points | The three alias guards in ADR-03; the test script is rerun after every Qdrant upgrade |
@@ -700,7 +700,7 @@ All review questions are answered. Sitki answered Q1 (topic gate) and Q4 (vector
 
 Checked 2026-12-13; Ollama, Qdrant, `qdrant-client`, PyTorch, `qwen3:8b` and `bge-base-en-v1.5` rechecked 2026-12-21.
 
-- `docs/requirements.md` v1.0, tag `req-v1.0`, [github.com/sbcalim/standin](https://github.com/sbcalim/standin)
+- `docs/requirements.md` v1.1; v1.0 has the tag `req-v1.0`, [github.com/sbcalim/standin](https://github.com/sbcalim/standin)
 - Ollama library: [qwen3 tags](https://registry.ollama.ai/library/qwen3); [qwen3:8b model metadata](https://ollama.com/library/qwen3:8b-q8_0/blobs/d87f4a5a2f1a)
 - Ollama releases: [GitHub releases page](https://github.com/ollama/ollama/releases), read 2026-12-21. The v1.0 trackers (Releasebot, a release summary) gave a wrong date for v0.40.22 and are no longer cited
 - Measured: `eval/results/ttft_results_20261221_200741.json`, run by Sitki with `eval/ttft_bench.py` on 2026-12-21 (section 8.3)
@@ -718,6 +718,7 @@ Tested, not documented: alias and token scope, run by Sitki against Qdrant 1.20.
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.3 | 2026-12-25 | Changes from software design 04: a closed tab ends its question and R6 is closed, new stream event `accepted`, history loaded after the queue check, keep-alive instead of a long nginx read timeout, log rows for refused and failed questions, per-minute rows kept for at most 32 days, running month (4.1, 5.1, 5.4, 5.5, 6, 7, ADR-10, 10, 11). |
 | 1.2 | 2026-12-24 | Changes from software design 03: second search for follow-up questions, `fixed` answers and markers in square brackets in the pipeline, cancelled stream instead of `stop`, collection check for new builds, digest check, prompt lengths counted, R2 measured, R5 closed, R12 added (4.2, 8.1, ADR-05 to ADR-08, 10, 11). |
 | 1.1, amended | 2026-12-24 | Small changes from software design 02: ping every 5 s with a 4 s timeout; configured texts sent as `token`; backoff reset and fixed 60 s waits; `error` for a malformed `ask`; new worker state `index_down`; no second 500-character check in the pipeline (4.1, 4.2, 5.1 to 5.4, ADR-07, ADR-08, 10, 11). |
 | 1.1 | 2026-12-21 | Fact update, no decision changed. Time-sensitive facts in 1.3 rechecked against primary sources: Ollama v0.40.22 date corrected and latest release v0.40.25; Qdrant v1.20.4 and v1.21.0 and their JWT options; `qdrant-client` 1.20.1 orjson fix and 1.21.0; `bge-base-en-v1.5` added. Requirements tag corrected to `req-v1.0`. Section 8 now rests on the valid TTFT measurement of 2026-12-21: about 1.9 s typical and 3.5 s worst case (estimates were 2.0 s and 4.1 s), 6.3 GB of VRAM in use.. |

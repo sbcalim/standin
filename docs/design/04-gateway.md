@@ -9,14 +9,14 @@ The gateway takes a question, puts it in a queue of one running and two waiting,
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/04-gateway.md` |
-| Version | 0.1 |
+| Version | 1.0 |
 | Date | 2026-12-25 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Draft, waiting for Sitki’s review |
+| Status | Approved by Sitki on 2026-12-25 |
 | Inputs | `docs/requirements.md` v1.0, `docs/architecture.md` v1.2, design documents 00 v1.1, 01 v1.0, 02 v1.1 and 03 v1.0 |
 | Next document | `docs/design/05-web.md` |
 
-**Decided** means Sitki has agreed. Everything else is **Proposed** by Claude. **Tested** means Claude ran it on 2026-12-25 with a small gateway and a fake worker on localhost: Python 3.14.6, FastAPI 0.168.4, uvicorn 0.58.0, websockets 17.4, pydantic 2.14.4 and SQLite 3.53.1. Some tests also went through nginx 1.24.0 with TLS (Transport Layer Security). The prototype is not part of the repository.
+**Decided** means Sitki has agreed. Everything else was **Proposed** by Claude; Sitki accepted it by approving this version on 2026-12-25. **Tested** means Claude ran it on 2026-12-25 with a small gateway and a fake worker on localhost: Python 3.14.6, FastAPI 0.168.4, uvicorn 0.58.0, websockets 17.4, pydantic 2.14.4 and SQLite 3.53.1. Some tests also went through nginx 1.24.0 with TLS (Transport Layer Security). The prototype is not part of the repository.
 
 **Not here:** the page and its texts for each event (`05-web.md`); the judging of logged answers (`06-eval-and-ci.md`); nginx, rate limits, file paths and systemd units (`07-deploy.md`). The messages to the worker are fixed in document 02.
 
@@ -102,7 +102,7 @@ The stream uses server-sent events (SSE): a line `event:` with the name and a li
 | `end` | `type`: 1 to 5; `reply`: value from document 02 | Last, after a complete answer |
 | `error` | `code`, `message` | Last, after anything else |
 
-- **`accepted` is new** compared with architecture 5.5. With `new_session` the page can say that the conversation starts again. Otherwise the visitor still sees the old conversation after 30 minutes, while the bot has forgotten it.
+- **`accepted` is new** and part of architecture 5.5 since v1.3. With `new_session` the page can say that the conversation starts again. Otherwise the visitor still sees the old conversation after 30 minutes, while the bot has forgotten it.
 - **`end` has no email link.** The page builds it for type 4 (FR-UNK-02).
 - **Keep-alive:** after 15 s without an event the gateway sends an SSE comment, which browsers ignore.
 
@@ -135,7 +135,7 @@ A session starts with the first accepted question and ends 30 minutes after the 
 | Declined and “I don’t know” turns are stored too | The worker decides what to leave out (document 03, section 6) |
 | The answer is stored exactly as it was sent | The worker recognises its own messages by their text |
 | Older turns than the last six are deleted at once | Nothing reads them again |
-| History is read when the question arrives (decided 2026-12-25) | Architecture 5.1 stays as it is |
+| History is read when the question arrives (decided 2026-12-25) | As in architecture 5.1 |
 
 **Known limit, accepted.** A visitor with two tabs can ask a second question while the first is still being answered. The second one does not see the first answer, so “Since when?” may find nothing.
 
@@ -159,7 +159,7 @@ Questions run in order of arrival, one at a time. Whatever ends a question also 
 
 ### Closed tabs (decided 2026-12-25)
 
-This moves FUT-06 into v1. `stop` already exists for the timeout, and Ollama stops within 0.25 s during an answer (document 03, section 8). A finished answer that nobody read would block the next visitor and enter the history.
+This is the requirement FR-CON-05, a plan for later (FUT-06) until requirements v1.0. `stop` already exists for the timeout, and Ollama stops within 0.25 s during an answer (document 03, section 8). A finished answer that nobody read would block the next visitor and enter the history.
 
 - The gateway notices the closed connection, sends `stop`, and starts the next question without waiting for a reply.
 - While the model is loading, `stop` ends the question but not the load (document 03, section 9).
@@ -292,7 +292,7 @@ Times are text in UTC, such as `2026-12-25T20:31:05Z` (document 00, section 10).
 SELECT created_at, outcome, question, answer FROM turn_log ORDER BY id;
 ```
 
-Copies made in this way are Sitki’s to delete within 7 days (decided 2026-12-25). The gateway still deletes its own rows after 7 days (section 8).
+Copies made in this way are Sitki’s to delete within 7 days (decided 2026-12-25). The gateway also deletes its own rows after 7 days (decided 2026-12-25, section 8).
 
 ### SQLite settings
 
@@ -337,7 +337,7 @@ availability = up / (minutes in the month − maintenance)
 - Minutes without a row count as down, because the gateway itself was off.
 - **The launch month shows a low value**, because the minutes before the launch count as down. Accepted: Sitki reads the figures himself and ignores that month.
 - The gateway writes a summary for every finished month since the first probe. A month in which it never ran gets a row with only down minutes.
-- For the running month, the command uses the minutes that have passed so far. Otherwise it would show about 50% in the middle of a perfect month.
+- For the running month, the command uses the minutes that have passed so far (decided 2026-12-25). Otherwise it would show about 50% in the middle of a perfect month.
 
 `standin-gateway availability` prints one line per month and the running month last. It opens the file read-only, so it works while the gateway runs.
 
@@ -352,7 +352,7 @@ availability = up / (minutes in the month − maintenance)
 | Availability | 24 h | Missing monthly summaries first, then probe rows older than 30 days in summarised months |
 
 - Each job also runs once at start, before the first request.
-- **Probe rows can live up to 32 days.** On 31 January the row of 1 January is 30 days old, but January has no summary yet. The job runs once a day, which adds up to one more day. NFR-AVL-02 needs a small correction for this.
+- **Probe rows can live up to 32 days.** On 31 January the row of 1 January is 30 days old, but January has no summary yet. The job runs once a day, which adds up to one more day. NFR-AVL-02 allows this since requirements v1.1.
 
 ## 9. Start, stop, settings and log
 
@@ -422,11 +422,11 @@ No event holds a question, an answer, a cookie, a log ID or an address (document
 
 ## 10. Review questions, changes and open checks
 
-Sitki answered seven questions before writing. Two points are left for the review.
+Sitki answered every question on 2026-12-25. The checks at the end of this section are still open.
 
-### For the review
+### Answered after the first draft (2026-12-25)
 
-| # | Question | Claude’s proposal | Section |
+| # | Question | Answer | Section |
 | --- | --- | --- | --- |
 | Q1 | Does the automatic deletion after 7 days stay? | Yes. FR-LOG-02 requires it, and the data notice must also be true when nobody deletes by hand. Sitki’s own deletion covers the copies he makes | 7, 8 |
 | Q2 | May the running month count only the minutes that have passed? | Yes. Finished months follow ADR-10 unchanged | 8 |
@@ -445,9 +445,9 @@ Sitki answered seven questions before writing. Two points are left for the revie
 
 ### Changes to approved documents
 
-These follow from this document. They are made after its approval, and each document then gets a new version.
+These follow from this document and were made with its approval on 2026-12-25: requirements v1.1, architecture v1.3 and document 02 v1.2.
 
-| Document | Now | Change |
+| Document | Before | Change |
 | --- | --- | --- |
 | Requirements, FUT-06 and 3.5 | A closed tab holds the GPU until its answer ends | Moves into v1 as FR-CON-05: closing the tab ends the question |
 | Requirements, FR-LOG-01 | One log entry for each turn | Also for refused and failed questions, with `outcome` |
@@ -457,6 +457,8 @@ These follow from this document. They are made after its approval, and each docu
 | Architecture 6 | nginx read timeout above 60 s plus 120 s | Above the 15 s keep-alive is enough |
 | Architecture 11, R6 | Closed tabs accepted | Closed |
 | Document 02, section 2 | `stop` on a timeout and after an invalid message | Also when the visitor leaves |
+| Requirements, NFR-AVL-02 criterion 4; ADR-10 | Nothing about the running month | Only the minutes that have passed count |
+| Architecture 4.1 and 7 | One log row per turn; per-minute rows kept for 30 days | One log row per readable question; at most 32 days |
 
 ### Open checks
 
@@ -480,7 +482,7 @@ The coordinator, the store and the jobs are unit tests with an injected clock. T
 | FR-SES-05 | Stored only on `done` | End to end | 4, 5 |
 | FR-CON-01, FR-CON-02 | Coordinator, 503 `busy` | Unit, end to end | 3, 5 |
 | FR-CON-03, FR-CON-04 | Two clocks | Unit, end to end | 5 |
-| FR-CON-05 (new), FUT-06 | Closed tab ends the question | End to end | 5 |
+| FR-CON-05 | Closed tab ends the question | End to end | 5 |
 | FR-AVL-01, FR-AVL-02, FR-MOD-02 | State table, `/status`, `/warmup` | End to end | 6 |
 | FR-LOG-01 to 03 | Turn log, deletion, `turn_logging` | Unit, end to end | 7, 8 |
 | FR-LOG-05 | Fixed event fields; canary test | End to end | 9 |
@@ -499,4 +501,5 @@ The coordinator, the store and the jobs are unit tests with an injected clock. T
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.0 | 2026-12-25 | Approved by Sitki. Q1 and Q2 answered. The requirements, the architecture and document 02 now contain the changes of section 10. |
 | 0.1 | 2026-12-25 | First draft. Seven questions answered by Sitki before writing. |

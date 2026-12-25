@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | `docs/requirements.md` |
-| Version | 1.0 |
-| Date | 2026-12-10 |
+| Version | 1.1 |
+| Date | 2026-12-25 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-10 |
+| Status | Approved by Sitki on 2026-12-10 (v1.0); v1.1 holds the changes from software design 04, approved by Sitki on 2026-12-25 |
 | Next documents | `docs/architecture.md`, then `docs/design/*.md` |
 
 ## 1. Introduction
@@ -302,6 +302,17 @@ A question sent while the model is loading shall wait in the queue and be answer
 
 Rationale: v0.1 defined warm-up but not what happens to a question asked during it.
 
+#### FR-CON-05 Closed tabs
+`Must` · `alpha` · `Agreed` · Verify: Test
+
+When a visitor closes the tab, their question shall end, whether it is waiting or being answered.
+
+Acceptance criteria:
+1. A waiting question leaves the queue and never reaches the worker.
+2. A running generation is stopped, the turn is not stored in the session history, and the next queued question starts.
+
+Rationale: an answer that nobody reads would block the next visitor. (Was FUT-06 in v1.0.)
+
 ### 3.6 Availability states
 
 #### FR-AVL-01 Offline state
@@ -489,7 +500,7 @@ The page should work on a phone screen, be usable with the keyboard alone, and m
 #### FR-LOG-01 Alpha logs
 `Must` · `alpha` (alpha and beta) · `Agreed` · Verify: Test, Inspection
 
-During the alpha and beta, the system shall log for each turn: question, answer, response type (FR-RSP-01), retrieved chunk IDs and scores, latency figures, model name, inference engine, index version, prompt version, and a random per-session log ID.
+During the alpha and beta, the system shall log every question that it can read, also when the question is refused or its answer fails: question, answer as far as it was shown, outcome, response type (FR-RSP-01) if there is one, retrieved chunk IDs and scores, latency figures, model name, inference engine, index version, prompt version, and a random per-session log ID if there is a session.
 
 Acceptance criteria:
 1. The log ID is not the session cookie value and cannot be derived from it.
@@ -617,9 +628,9 @@ The droplet shall ping the worker every minute and record the result as `up`, `d
 
 Acceptance criteria:
 1. Availability = up minutes / (all minutes − maintenance minutes). Planned restarts outside maintenance mode count as downtime.
-2. Per-minute results are deleted after 30 days.
+2. Per-minute results are deleted after 30 days, once the summary of their month is stored, and at most 32 days after they were recorded.
 3. At the end of each month, a monthly summary (up, down and maintenance minutes) is stored and kept, so that a full monthly report is still possible after the per-minute data is deleted.
-4. A command prints availability for the current month and for every month that has a summary.
+4. A command prints availability for the current month, counting only the minutes that have passed, and for every month that has a summary.
 
 ### 4.4 Security
 
@@ -734,7 +745,6 @@ Rationale: real questions and expected answers can reveal private sections and v
 |---|---|---|
 | FUT-04 | Query rewriting for follow-up questions | FR-ANS-05 not met. |
 | FUT-05 | Cross-encoder reranker | NFR-QA-01 or NFR-QA-02 not met after tuning. |
-| FUT-06 | Cancelling generation when a visitor closes the tab | Closed tabs block other visitors in practice. Until then, a closed tab holds the GPU until its answer ends or FR-CON-03's timeout fires. |
 
 ### 5.3 Not planned
 
@@ -747,7 +757,7 @@ Multiple languages, a hosted LLM fallback, sending email, and a web admin panel.
 | G1 FDE skills and portfolio | NFR-QA-01 to 04, NFR-AVL-02, NFR-MNT-01 to 05, FR-LOG, FR-INF-01, the document sequence (C8) |
 | G2 Ship a complete product | FR-RSP-01, FR-ANS, FR-UNK, FR-UI, FR-OPS |
 | G3 Reuse for Project 2 | FR-KB-01 to 03 (visibility and separation), FR-INF-01, NFR-SEC-01 to 03, evaluation setup |
-| G4 Keep improving | FR-LOG-01, NFR-QA-04, FR-KB-04, FUT-01 to 06 |
+| G4 Keep improving | FR-LOG-01, NFR-QA-04, FR-KB-04, FUT-01 to 05, FUT-07 |
 
 ## 7. Open items
 
@@ -770,3 +780,4 @@ No questions block approval. The items below are deliberately left to later work
 | 0.3 | 2026-12-10 | Sitki's second review. Removed FR-ANS-06 (future questions are treated like any other question; the football example is off-topic, now in FR-ANS-04) and NFR-PERF-02 (droplet memory can be increased if needed). FR-RSP-01 reduced to five types; "coming soon" is a message within "not known" and offers the email link. Unmarked subsections inherit their parent's mark (FR-KB-01). Maintenance minutes no longer reported next to availability; monthly summaries kept (NFR-AVL-02). Added FUT-07 (re-evaluate the generation model). All remaining proposals accepted, with the initial values stated. Open questions replaced by open items for later documents. |
 | 1.0 | 2026-12-10 | Approved by Sitki without changes to v0.3. |
 | 1.0, amended | 2026-12-22 | Small changes agreed during software design. C4: the droplet has 2 GB RAM. New FR-LOG-05: no error text in the logs. NFR-MNT-01: Python modules in one package under `src/standin/`, `gateway/` instead of `vps/`. Contact address in FR-UNK-02 and FR-UI-03. O1 decided. |
+| 1.1 | 2026-12-25 | Changes from software design 04. New FR-CON-05: closing the tab ends the question (was FUT-06). FR-LOG-01: refused and failed questions are logged too, with an outcome. NFR-AVL-02: per-minute results are kept for at most 32 days, because the monthly summary comes first; the current month counts only the minutes that have passed. |

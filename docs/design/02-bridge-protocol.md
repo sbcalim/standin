@@ -1,6 +1,6 @@
 # standin: Software Design 02, Bridge Protocol
 
-2026-12-24 · Sitki
+2026-12-25 · Sitki
 
 ## 1. Introduction
 
@@ -9,10 +9,10 @@ The gateway and the worker exchange ten strictly checked JSON messages over one 
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/02-bridge-protocol.md` |
-| Version | 1.1 |
-| Date | 2026-12-24 |
+| Version | 1.2 |
+| Date | 2026-12-25 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-24; v1.1 holds the changes from document 03, approved by Sitki on the same day |
+| Status | Approved by Sitki on 2026-12-24; v1.1 holds the changes from document 03, approved by Sitki on the same day; v1.2 holds the change from document 04, approved by Sitki on 2026-12-25 |
 | Inputs | `docs/requirements.md` v1.0, `docs/architecture.md` v1.1, design documents 00 and 01 v1.0 |
 | Next document | `docs/design/03-worker.md` |
 
@@ -61,6 +61,7 @@ The messages of a short turn, with the mock person of document 01:
 ### `stop` and late messages
 
 - On a timeout, the gateway shows the error, sends `stop` and may send the next `ask` at once. It does not wait for the worker to confirm.
+- When the visitor closes the tab, the gateway does the same, without showing an error (decided 2026-12-25, `04-gateway.md`).
 - The worker cancels the generation and sends `error` with the kind `stopped`. It starts a new `ask` only when the cancelled one has ended.
 - The gateway drops well-formed messages whose request ID is not the open turn. The worker ignores a `stop` for a turn that is not running.
 
@@ -374,6 +375,7 @@ Unit tests cover the schemas; the rest runs end to end over a real WebSocket on 
 
 | Version | Date | Changes |
 | --- | --- | --- |
+| 1.2 | 2026-12-25 | Change from software design 04: the gateway also sends `stop` when a visitor closes the tab. The messages are unchanged, so the protocol version stays 1. |
 | 1.1 | 2026-12-24 | Changes from software design 03: `output_tokens` can be `null` after a cancelled model, and the check of `stop` with Ollama is done. The messages are unchanged, so the protocol version stays 1. |
 | 1.0 | 2026-12-24 | Approved by Sitki. The architecture and document 00 now contain the changes of section 10. The diagram check is done. |
 | 0.2 | 2026-12-23 | Q5 to Q7 answered. After a version mismatch the worker retries every 60 s instead of exiting with code 78, so FR-AVL-03 needs no exception. |
