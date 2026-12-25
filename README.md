@@ -8,7 +8,7 @@ A personal Q&A assistant that answers visitors' questions about me, in the first
 
 Written and approved in this order, each before the next:
 
-1. [Requirements](docs/requirements.md): v1.1, approved
+1. [Requirements](docs/requirements.md): v1.2, approved
 2. [Architecture](docs/architecture.md): v1.3, approved
 3. Software design: in progress, 5 of 8 documents approved
    - [00 Overview](docs/design/00-overview.md): v1.1, approved

@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | `docs/requirements.md` |
-| Version | 1.1 |
+| Version | 1.2 |
 | Date | 2026-12-25 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-10 (v1.0); v1.1 holds the changes from software design 04, approved by Sitki on 2026-12-25 |
+| Status | Approved by Sitki on 2026-12-10 (v1.0); v1.1 holds the changes from software design 04, approved by Sitki on 2026-12-25; v1.2 updates C7, approved by Sitki on the same day |
 | Next documents | `docs/architecture.md`, then `docs/design/*.md` |
 
 ## 1. Introduction
@@ -85,7 +85,7 @@ Sitki decides when to move from one stage to the next. The targets in section 4 
 | C4 | The droplet has 1 vCPU and 2 GB RAM, runs Ubuntu 24.04, and already serves `www.sbcalim.com` with nginx. |
 | C5 | Public GitHub repository named `standin`, MIT licence. |
 | C6 | No employer code or internal material in the repository or the public knowledge base. |
-| C7 | Claude writes documents and code; Sitki reviews and commits. Claude never commits or pushes. |
+| C7 | Claude writes documents and code; Sitki reviews and approves. Claude commits and pushes only when Sitki asks. |
 | C8 | Documents are Markdown with Mermaid diagrams in `docs/`, written and approved in order: requirements, architecture, software design, then code. |
 
 ### 2.5 Assumptions
@@ -781,3 +781,4 @@ No questions block approval. The items below are deliberately left to later work
 | 1.0 | 2026-12-10 | Approved by Sitki without changes to v0.3. |
 | 1.0, amended | 2026-12-22 | Small changes agreed during software design. C4: the droplet has 2 GB RAM. New FR-LOG-05: no error text in the logs. NFR-MNT-01: Python modules in one package under `src/standin/`, `gateway/` instead of `vps/`. Contact address in FR-UNK-02 and FR-UI-03. O1 decided. |
 | 1.1 | 2026-12-25 | Changes from software design 04. New FR-CON-05: closing the tab ends the question (was FUT-06). FR-LOG-01: refused and failed questions are logged too, with an outcome. NFR-AVL-02: per-minute results are kept for at most 32 days, because the monthly summary comes first; the current month counts only the minutes that have passed. |
+| 1.2 | 2026-12-25 | C7: Claude commits and pushes when Sitki asks (before: never). |
