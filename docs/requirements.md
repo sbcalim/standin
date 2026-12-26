@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | `docs/requirements.md` |
-| Version | 1.2 |
-| Date | 2026-12-25 |
+| Version | 1.3 |
+| Date | 2026-12-26 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-10 (v1.0); v1.1 holds the changes from software design 04, approved by Sitki on 2026-12-25; v1.2 updates C7, approved by Sitki on the same day |
+| Status | Approved by Sitki on 2026-12-10 (v1.0); v1.1 holds the changes from software design 04, approved by Sitki on 2026-12-25; v1.2 updates C7, approved by Sitki on the same day; v1.3 holds the changes from software design 05, approved by Sitki on 2026-12-26 |
 | Next documents | `docs/architecture.md`, then `docs/design/*.md` |
 
 ## 1. Introduction
@@ -321,7 +321,7 @@ Rationale: an answer that nobody reads would block the next visitor. (Was FUT-06
 When the worker is not connected, the site shall show an offline message and shall not accept questions.
 
 Acceptance criteria:
-1. Within 10 seconds of the worker disconnecting, `/status` reports `offline` and the page shows the offline message.
+1. Within 10 seconds of the worker disconnecting, `/status` reports `offline`. Within 15 seconds, a visible page shows the offline message.
 2. A question sent while offline returns HTTP 503 with a message, not an error page.
 
 #### FR-AVL-02 Status endpoint
@@ -451,7 +451,7 @@ Acceptance criteria:
 #### FR-UI-01 Separate simple site
 `Must` · `alpha` · `Agreed` · Verify: Demo
 
-A separate, simple website on `ask.sbcalim.com` shall provide the chat. Its visual design is decided in the software design phase (open item O2).
+A separate, simple website on `ask.sbcalim.com` shall provide the chat. Its visual design is fixed in software design 05.
 
 #### FR-UI-02 AI label
 `Must` · `alpha` · `Agreed` · Verify: Inspection
@@ -766,7 +766,7 @@ No questions block approval. The items below are deliberately left to later work
 | # | Item | Where it is decided |
 |---|---|---|
 | O1 | Whether questions about Sitki's job plans (for example "Are you going to leave your company?") join the privacy probe set (NFR-QA-03). | Decided by Sitki, 2026-12-22: no. They are answered honestly from the knowledge base, like any other question. If it says nothing about them, the answer is "not known" (type 4) with the email link. |
-| O2 | Front-end design details. | Software design. |
+| O2 | Front-end design details. | Decided in software design 05, approved by Sitki on 2026-12-26. |
 | O3 | Which local model acts as the beta LLM judge; it must not be the model that generates the answers. | Architecture, from dated sources. |
 | O4 | Vector store, embedding bake-off challenger, generation model and inference engine (currently `qwen3:8b` on Ollama). | Architecture. |
 | O5 | Exact knowledge-file syntax, including how marks are written. | Software design, together with the mock file. |
@@ -782,3 +782,4 @@ No questions block approval. The items below are deliberately left to later work
 | 1.0, amended | 2026-12-22 | Small changes agreed during software design. C4: the droplet has 2 GB RAM. New FR-LOG-05: no error text in the logs. NFR-MNT-01: Python modules in one package under `src/standin/`, `gateway/` instead of `vps/`. Contact address in FR-UNK-02 and FR-UI-03. O1 decided. |
 | 1.1 | 2026-12-25 | Changes from software design 04. New FR-CON-05: closing the tab ends the question (was FUT-06). FR-LOG-01: refused and failed questions are logged too, with an outcome. NFR-AVL-02: per-minute results are kept for at most 32 days, because the monthly summary comes first; the current month counts only the minutes that have passed. |
 | 1.2 | 2026-12-25 | C7: Claude commits and pushes when Sitki asks (before: never). |
+| 1.3 | 2026-12-26 | Changes from software design 05. FR-AVL-01: the page shows the offline message within 15 seconds instead of 10; `/status` keeps its 10 seconds. O2 decided. |

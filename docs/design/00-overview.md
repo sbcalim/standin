@@ -1,6 +1,6 @@
 # standin: Software Design 00, Overview
 
-2026-12-24 · Sitki
+2026-12-26 · Sitki
 
 ## 1. Introduction
 
@@ -9,10 +9,10 @@ standin is one Python 3.14 package with separate dependency groups for edge and 
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/00-overview.md` |
-| Version | 1.1 |
-| Date | 2026-12-24 |
+| Version | 1.2 |
+| Date | 2026-12-26 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Approved by Sitki on 2026-12-22 (v1.0); v1.1 holds the changes from documents 02 and 03, approved by Sitki on 2026-12-24 |
+| Status | Approved by Sitki on 2026-12-22 (v1.0); v1.1 holds the changes from documents 02 and 03, approved by Sitki on 2026-12-24; v1.2 holds the changes from document 05, approved by Sitki on 2026-12-26 |
 | Inputs | `docs/requirements.md` v1.0, `docs/architecture.md` v1.1 |
 | Next document | `docs/design/01-knowledge-and-ingest.md` |
 
@@ -66,9 +66,10 @@ standin/
   eval/probes/               probe sets
   eval/results/              measurements cited by the documents
   eval/ttft_bench.py, ollama_stop_test.py, prompt_test.py
-  web/                       static page, no build step
+  web/site/                  the page, no build step; the only folder nginx serves
+  web/CLAUDE.md, dev_server.py   rules and test server for changing the page
   deploy/                    nginx, systemd, Qdrant config, checks
-  tests/unit/, tests/integration/, tests/e2e/
+  tests/unit/, tests/integration/, tests/e2e/, tests/web/
   docs/, docs/design/
 ```
 
@@ -132,7 +133,7 @@ retrieval = ["qdrant-client>=1.20.1,<1.21", "sentence-transformers>=6", "torch>=
 worker = [{ include-group = "retrieval" }, "httpx>=0.28", "lingua-language-detector>=2.2", "websockets>=16"]
 ingest = [{ include-group = "retrieval" }]
 lint = ["ruff", "mypy", "import-linter"]
-dev = [{ include-group = "gateway" }, { include-group = "worker" }, { include-group = "lint" }, "pytest", "pytest-asyncio"]
+dev = [{ include-group = "gateway" }, { include-group = "worker" }, { include-group = "lint" }, "pytest", "pytest-asyncio", "pytest-playwright", "axe-playwright-python"]
 
 [tool.uv]
 default-groups = []
@@ -331,7 +332,7 @@ Most behaviour is tested without a GPU, and the full path from HTTP request to a
 | Data inside one process | Frozen dataclass | No validation cost where the types are already checked |
 | Concurrency | One asyncio event loop per process; tasks run in a `TaskGroup` | A failed background task cannot go unnoticed |
 | Blocking work | Embedding runs in one worker thread, never on the event loop | A blocked loop would miss heartbeats and show the site as offline |
-| Visitor-facing texts | In `config/standin.toml`, never in code | ADR-08 |
+| Visitor-facing texts | In `config/standin.toml`, never in code. The page’s own texts are in `web/site/config.js` (document 05) | ADR-08 |
 
 The event loop is the main difference from a multi-threaded C++ service. Code between two `await` points cannot be interrupted, so most shared state needs no lock. The price is that one slow function without an `await` stops everything, heartbeats included.
 
@@ -382,3 +383,4 @@ Sitki answered every question on 2026-12-22. The checks below are still open.
 | 1.0 | 2026-12-22 | Approved by Sitki. Q6 answered, contact address added, and the pyproject.toml block in section 5 completed so that it can be used as it stands. |
 | 1.0, amended | 2026-12-24 | Section 6, rule 7: protocol sizes are constants in code, from software design 02. |
 | 1.1 | 2026-12-24 | Changes from software design 03: a collection check that fails later does not end the worker (8), the language detector joins the worker group (2, 5), new files in the layout (3). |
+| 1.2 | 2026-12-26 | Changes from software design 05: folders for the page and its tests (3), two browser-test packages (5), the page’s own texts in its own file (10). |

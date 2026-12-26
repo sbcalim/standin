@@ -1,6 +1,6 @@
 # standin: Software Design 05, Web
 
-2026-12-25 · Sitki
+2026-12-26 · Sitki
 
 ## 1. Introduction
 
@@ -9,14 +9,14 @@ The page is one dark column that looks like `www.sbcalim.com`: the name, the AI 
 | Field | Value |
 | --- | --- |
 | Document | `docs/design/05-web.md` |
-| Version | 0.1 |
-| Date | 2026-12-25 |
+| Version | 1.0 |
+| Date | 2026-12-26 |
 | Author | Claude (drafted), Sitki (owner, reviewer) |
-| Status | Draft for review |
+| Status | Approved by Sitki on 2026-12-26 |
 | Inputs | `docs/requirements.md` v1.2, `docs/architecture.md` v1.3, design documents 00 v1.1, 02 v1.2, 03 v1.0 and 04 v1.0 |
 | Next document | `docs/design/06-eval-and-ci.md` |
 
-**Decided** means that Sitki has agreed. On 2026-12-25 he accepted Claude’s recommendation on every front-end question in advance, so the choices about the page itself count as decided. Section 10 lists them, together with the changes to approved documents, which are still **Proposed**.
+**Decided** means that Sitki has agreed. On 2026-12-25 he accepted Claude’s recommendation on every front-end question in advance, and on 2026-12-26 he approved this version, the look of the page and the changes to other documents. Section 10 lists them.
 
 **Tested** means that Claude ran it on 2026-12-25 with a working prototype of the page and a scripted gateway, in Chrome 159. Other browsers and real phones are open checks (section 10).
 
@@ -53,7 +53,7 @@ sequenceDiagram
 
 ## 3. Look and layout
 
-The page opens like `www.sbcalim.com`: the name in the middle of a dark navy page. When the first question is accepted, the name shrinks into a slim bar at the top and the conversation takes the space. The [clickable draft](https://claude.ai/artifact/39wvBnVnKUHAK6rp2KBJEK) shows every state with sample answers.
+The page opens like `www.sbcalim.com`: the name in the middle of a dark navy page. When the first question is accepted, the name shrinks into a slim bar at the top and the conversation takes the space. Sitki approved the look from a clickable draft with sample answers on 2026-12-26.
 
 | Part, top to bottom | Content | Behaviour |
 | --- | --- | --- |
@@ -180,7 +180,7 @@ One file, `api.js`, talks to the gateway. Whatever happens to the network, it re
 | `POST /warmup` | Once, when the page opens |
 | `GET /status` | Right after the warm-up call, then every 5 s while the tab is visible, and at once when the visitor returns to the tab |
 
-- **Offline shows within 15 s.** The gateway needs up to 9 s to notice a lost worker (document 02), and the page asks at most 5 s later. FR-AVL-01 asks for 10 s on the page as well, which would need a call every second. Section 10 proposes the change.
+- **Offline shows within 15 s.** The gateway needs up to 9 s to notice a lost worker (document 02), and the page asks at most 5 s later. Showing it within 10 s would need a call every second. FR-AVL-01 now allows 15 s for the page (section 10).
 - **A single failed status call changes nothing.** After two in a row the page shows that the server is not reachable. **Tested:** this took 9.7 s after the server was stopped.
 - **A hidden tab asks nothing,** so a forgotten tab causes no traffic.
 
@@ -286,11 +286,11 @@ Sitki asked for a simple page, for `ask@sbcalim.com` in small type, and for a pa
 | 8 | Framework or plain files? | Plain files without a build step | 7 |
 | 9 | Where does `ask@sbcalim.com` stand? | In the footer, in small type, always visible | 3 |
 
-### Changes to approved documents (Proposed)
+### Changes to approved documents
 
-They are made when this document is approved.
+These follow from this document and were made with its approval on 2026-12-26: requirements v1.3 and document 00 v1.2.
 
-| Document | Now | Change |
+| Document | Before | Change |
 | --- | --- | --- |
 | Requirements, FR-AVL-01 criterion 1 | `/status` and the page show offline within 10 s | `/status` within 10 s, the page within 15 s |
 | Requirements, O2 | Front-end design is open | Decided in this document |
@@ -334,3 +334,4 @@ They are made when this document is approved.
 | Version | Date | Changes |
 | --- | --- | --- |
 | 0.1 | 2026-12-25 | First draft, with a working prototype. |
+| 1.0 | 2026-12-26 | Approved by Sitki. The requirements and document 00 now contain the changes of section 10. |
